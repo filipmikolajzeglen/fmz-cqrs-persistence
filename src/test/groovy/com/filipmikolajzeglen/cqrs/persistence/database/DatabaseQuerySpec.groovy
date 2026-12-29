@@ -285,11 +285,11 @@ class DatabaseQuerySpec extends DBSpecification {
       query.restrictions.size() == 1
    }
 
-   def "should not add restriction for null or empty values with optionally()"() {
+   def "should skip omitted values with optionally()"() {
       given:
       def query = DatabaseQuery.builder(DummyDatabaseEntity)
             .property(DummyDatabaseEntity::getName).optionally().equalTo(null)
-            .property(DummyDatabaseEntity::getId).optionally().in([])
+            .property(DummyDatabaseEntity::getId).optionally().in(Optional.empty())
             .build()
 
       when:
@@ -300,7 +300,7 @@ class DatabaseQuerySpec extends DBSpecification {
       result.size() == 17
    }
 
-   def "should not add restrictions if values are not Optional but optionally() method is on"() {
+   def "optionally must preserve provided raw values"() {
       given:
       def query = DatabaseQuery.builder(DummyDatabaseEntity)
             .property(DummyDatabaseEntity::getName).optionally().equalTo('John')
@@ -311,8 +311,8 @@ class DatabaseQuerySpec extends DBSpecification {
       def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
             .handle(query, ResultStrategy.all())
 
-      then: "No restriction is added, so all entities are returned"
-      result.size() == 17
+      then:
+      result*.id == [1L, 3L, 5L]
    }
 
    def "should work with Optional in equalTo and in"() {
@@ -345,7 +345,7 @@ class DatabaseQuerySpec extends DBSpecification {
       result.size() == 17
    }
 
-   def "should not add restriction for empty collection in in()"() {
+   def "an empty collection must match no rows"() {
       given:
       def query = DatabaseQuery.builder(DummyDatabaseEntity)
             .property(DummyDatabaseEntity::getId).in([])
@@ -355,8 +355,8 @@ class DatabaseQuerySpec extends DBSpecification {
       def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
             .handle(query, ResultStrategy.all())
 
-      then: "No restriction is added, so all entities are returned"
-      result.size() == 17
+      then:
+      result.empty
    }
 
    def "should not add restriction for Optional.empty() in in()"() {
@@ -373,7 +373,7 @@ class DatabaseQuerySpec extends DBSpecification {
       result.size() == 17
    }
 
-   def "should not add restriction for present Optional with empty collection in in()"() {
+   def "a present empty collection must match no rows"() {
       given:
       def query = DatabaseQuery.builder(DummyDatabaseEntity)
             .property(DummyDatabaseEntity::getId).in(Optional.of([]))
@@ -383,8 +383,8 @@ class DatabaseQuerySpec extends DBSpecification {
       def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
             .handle(query, ResultStrategy.all())
 
-      then: "No restriction is added, so all entities are returned"
-      result.size() == 17
+      then:
+      result.empty
    }
 
    def "should sort results ascending and descending by property using ResultStrategy.all()"() {
@@ -808,5 +808,63 @@ class DatabaseQuerySpec extends DBSpecification {
       <R> R accept(ResultStrategyVisitor<DummyDatabaseEntity, List<String>, R> visitor, List<String> dummyDatabaseEntities) {
          return visitor.visitList(this, dummyDatabaseEntities)
       }
+   }
+
+   def "freeze restriction lists and captured collections when building queries"() {
+      given:
+      def ids = [1L, 3L]
+      def builder = DatabaseQuery.builder(DummyDatabaseEntity).property('id').in(ids)
+      def query = builder.build()
+      ids.clear()
+      builder.property('id').equalTo(1L)
+      def handler = new DatabaseQueryHandler(entityManager)
+
+      expect:
+      handler.handle(query, ResultStrategy.all())*.id == [1L, 3L]
+      handler.handle(builder.build(), ResultStrategy.all())*.id == [1L]
+
+      when:
+      query.restrictions.clear()
+
+      then:
+      thrown(UnsupportedOperationException)
+   }
+
+   def "in supports immutable lists, nulls and mixed selections"() {
+      given:
+      def query = DatabaseQuery.builder(DummyDatabaseEntity).property('number').in(values).build()
+
+      expect:
+      new DatabaseQueryHandler(entityManager).handle(query, ResultStrategy.all())*.id == ids
+
+      where:
+      values               | ids
+      List.of(2500L)       | [3L]
+      Set.of(2000L)        | [2L, 5L]
+      [null]               | [6L, 7L, 8L, 9L]
+      [2500L, null]        | [3L, 6L, 7L, 8L, 9L]
+   }
+
+   def "page tied sort keys consistently even with a wrong caller total"() {
+      given:
+      def query = DatabaseQuery.builder(DummyDatabaseEntity).property('name').equalTo('John').build()
+      def handler = new DatabaseQueryHandler(entityManager)
+
+      expect:
+      def page = handler.handle(query, ResultStrategy.paged(1, 2, 0).orderedByAsc('name'))
+      page.content*.id == [5L, 6L]
+      page.totalElements == 4L
+      page.totalPages == 2
+   }
+
+   def "retain duplicate detection for limited strategies"() {
+      when:
+      new DatabaseQueryHandler(entityManager).handle(DatabaseQuery.builder(DummyDatabaseEntity).build(), strategy)
+
+      then:
+      thrown(IllegalStateException)
+
+      where:
+      strategy << [ResultStrategy.single(), ResultStrategy.optional()]
    }
 }

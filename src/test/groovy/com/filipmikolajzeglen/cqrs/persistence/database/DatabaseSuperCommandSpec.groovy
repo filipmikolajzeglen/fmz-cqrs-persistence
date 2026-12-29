@@ -1,5 +1,7 @@
 package com.filipmikolajzeglen.cqrs.persistence.database
 
+import com.filipmikolajzeglen.cqrs.core.DispatcherRegistry
+import com.filipmikolajzeglen.cqrs.core.Query
 import com.filipmikolajzeglen.cqrs.persistence.DBSpecification
 
 class DatabaseSuperCommandSpec extends DBSpecification {
@@ -71,10 +73,10 @@ class DatabaseSuperCommandSpec extends DBSpecification {
       updated == 0
    }
 
-   def "should update all entities when no where clause is provided"() {
+   def "should update all entities only through the explicit allRows method"() {
       given:
       def command = DatabaseSuperCommand.update(DummyDatabaseEntity)
-            .set(DummyDatabaseEntity::setFlag, false).where()
+            .set(DummyDatabaseEntity::setFlag, false).allRows()
 
       when:
       def updatedCount = command.execute(entityManager)
@@ -100,5 +102,63 @@ class DatabaseSuperCommandSpec extends DBSpecification {
       then:
       def e = thrown(UnsupportedOperationException)
       e.message == "Not supported yet."
+   }
+
+   private static class UnsupportedQuery extends Query<DummyDatabaseEntity> {}
+
+   def "reject #reason instead of broadening the update"() {
+      when:
+      DatabaseSuperCommand.update(DummyDatabaseEntity)
+            .set(DummyDatabaseEntity::setName, 'overwritten')
+            .where(filter).execute(entityManager)
+
+      then:
+      thrown(IllegalArgumentException)
+      entityManager.createQuery('select count(d) from DummyDatabaseEntity d where d.name = :name', Long)
+            .setParameter('name', 'overwritten').singleResult == 0L
+
+      where:
+      reason             | filter
+      'unsupported type' | new UnsupportedQuery()
+      'missing query'    | null
+      'no predicates'    | DatabaseQuery.builder(DummyDatabaseEntity).build()
+      'null predicate'   | DatabaseQuery.builder(DummyDatabaseEntity).withRestriction({ cb, root -> null }).build()
+      'absent value'     | DatabaseQuery.builder(DummyDatabaseEntity).property('id').equalTo(Optional.empty()).build()
+      'different entity' | DatabaseQuery.builder(SuperEntity).property('id').equalTo(1L).build()
+   }
+
+   def "a built update freezes its setters and never widens an empty id selection"() {
+      given:
+      def update = DatabaseSuperCommand.update(DummyDatabaseEntity).set('name', 'changed')
+      def command = update.where(DatabaseQuery.builder(DummyDatabaseEntity).property('id').equalTo(1L).build())
+      update.set('number', 99L)
+
+      expect:
+      command.execute(entityManager) == 1
+      entityManager.find(DummyDatabaseEntity, 1L).number == 1000L
+      update.where(DatabaseQuery.builder(DummyDatabaseEntity).property('id').in([]).build()).execute(entityManager) == 0
+   }
+
+   def "dispatch bulk writes with all scope restrictions preserved"() {
+      given:
+      def dispatcher = new DispatcherRegistry([new DatabaseSuperCommandHandler(entityManager)], [])
+      def query = DatabaseQuery.builder(DummyDatabaseEntity)
+            .property('flag').equalToIfPresent(Optional.of(true))
+            .property('id').inIfPresent(Optional.of([1L, 2L]))
+            .build()
+
+      expect:
+      dispatcher.execute(DatabaseSuperCommand.update(DummyDatabaseEntity).set('number', 9L).where(query)) == 1
+      entityManager.find(DummyDatabaseEntity, 1L).number == 9L
+      entityManager.find(DummyDatabaseEntity, 2L).number == 2000L
+      entityManager.find(DummyDatabaseEntity, 5L).number == 5000L
+   }
+
+   def "reject an empty assignment list"() {
+      when:
+      DatabaseSuperCommand.update(DummyDatabaseEntity).allRows()
+
+      then:
+      thrown(IllegalArgumentException)
    }
 }

@@ -96,10 +96,11 @@ public class PropertyBuilder<ENTITY, PROPERTY>
    }
 
    /**
-    * Enables optional restriction: restriction will be added only if the value is not null.
+    * Skips omitted values. Prefer equalToIfPresent or inIfPresent for optional filters.
     *
     * @return a new property builder with an optionally flag set
     */
+   @Deprecated
    public PropertyBuilder<ENTITY, PROPERTY> optionally()
    {
       return new PropertyBuilder<>(parent, accessorStrategy, negationStrategy, OptionalityStrategy.OPTIONAL, pathStepStrategies);
@@ -132,14 +133,13 @@ public class PropertyBuilder<ENTITY, PROPERTY>
    @SuppressWarnings({ "OptionalUsedAsFieldOrParameterType" })
    public DatabaseQuery.Builder<ENTITY> equalTo(Optional<PROPERTY> propertyOpt)
    {
-      if (!optionality.shouldApply(propertyOpt) || propertyOpt.isEmpty())
-      {
-         return parent;
-      }
-      return addRestriction((criteriaBuilder, root) -> {
-         Path<?> path = resolvePath(root);
-         return criteriaBuilder.equal(path, propertyOpt.get());
-      });
+      return optionality.shouldApply(propertyOpt) ? equalToIfPresent(propertyOpt) : parent;
+   }
+
+   /** An empty Optional omits the filter. */
+   public DatabaseQuery.Builder<ENTITY> equalToIfPresent(Optional<PROPERTY> value)
+   {
+      return value.isEmpty() ? parent : equalTo(value.get());
    }
 
    /**
@@ -168,74 +168,37 @@ public class PropertyBuilder<ENTITY, PROPERTY>
       });
    }
 
-   /**
-    * Adds an "in" restriction for the property.
-    *
-    * @param properties the collection of values
-    * @return the parent builder
-    */
+   /** An empty set matches no rows. A null element selects SQL NULL. */
    public DatabaseQuery.Builder<ENTITY> in(Collection<PROPERTY> properties)
    {
-      if (!optionality.shouldApply(properties) || properties.isEmpty())
+      if (!optionality.shouldApply(properties))
       {
          return parent;
       }
-      return getEntityBuilder(properties);
-   }
-
-   /**
-    * Adds an "in" restriction for the property using Optional. Restriction will be added only if the Optional is
-    * present and the collection is not empty.
-    *
-    * @param propertiesOpt the optional collection of values
-    * @return the parent builder
-    */
-   @SuppressWarnings({ "OptionalUsedAsFieldOrParameterType" })
-   public DatabaseQuery.Builder<ENTITY> in(Optional<Collection<PROPERTY>> propertiesOpt)
-   {
-      if (!optionality.shouldApply(propertiesOpt) || propertiesOpt.isEmpty())
-      {
-         return parent;
-      }
-      Collection<PROPERTY> properties = propertiesOpt.get();
-      if (properties.isEmpty())
-      {
-         return parent;
-      }
-      return getEntityBuilder(properties);
-   }
-
-   /**
-    * Adds a restriction using a custom predicate for the given collection of properties.
-    *
-    * @param properties the collection of property values
-    * @return the parent builder
-    */
-   private DatabaseQuery.Builder<ENTITY> getEntityBuilder(Collection<PROPERTY> properties)
-   {
-      return addRestriction((criteriaBuilder, root) -> {
+      List<PROPERTY> values = properties.stream().filter(Objects::nonNull).toList();
+      boolean includesNull = values.size() != properties.size();
+      return addRestriction((cb, root) -> {
          Path<?> path = resolvePath(root);
-         Collection<PROPERTY> filtered = properties.stream()
-               .filter(Objects::nonNull)
-               .toList();
-
-         Predicate predicate = path.in(filtered);
-
-         if (properties.contains(null))
+         if (values.isEmpty())
          {
-            predicate = criteriaBuilder.or(predicate, criteriaBuilder.isNull(path));
+            return includesNull ? cb.isNull(path) : cb.disjunction();
          }
-
-         return predicate;
+         Predicate predicate = path.in(values);
+         return includesNull ? cb.or(predicate, cb.isNull(path)) : predicate;
       });
    }
 
-   /**
-    * Adds a restriction using the provided predicate function.
-    *
-    * @param predicateFn the function to create a predicate
-    * @return the parent builder
-    */
+   public DatabaseQuery.Builder<ENTITY> in(Optional<? extends Collection<PROPERTY>> properties)
+   {
+      return optionality.shouldApply(properties) ? inIfPresent(properties) : parent;
+   }
+
+   /** Only an absent selection omits the filter. */
+   public DatabaseQuery.Builder<ENTITY> inIfPresent(Optional<? extends Collection<PROPERTY>> properties)
+   {
+      return properties.isEmpty() ? parent : in(properties.get());
+   }
+
    private DatabaseQuery.Builder<ENTITY> addRestriction(
          BiFunction<CriteriaBuilder, Root<ENTITY>, Predicate> predicateFn)
    {
@@ -466,7 +429,7 @@ public class PropertyBuilder<ENTITY, PROPERTY>
          @Override
          public boolean shouldApply(Object value)
          {
-            return value instanceof Optional<?> opt && opt.isPresent();
+            return value != null && (!(value instanceof Optional<?> opt) || opt.isPresent());
          }
       }
    }

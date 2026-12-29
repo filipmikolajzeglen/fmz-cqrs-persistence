@@ -2,6 +2,7 @@ package com.filipmikolajzeglen.cqrs.persistence.database;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.TreeSet;
 
 import com.filipmikolajzeglen.cqrs.core.OrderedResultStrategy;
 import com.filipmikolajzeglen.cqrs.core.PagedResult;
@@ -16,6 +17,7 @@ import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Order;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
+import jakarta.persistence.metamodel.SingularAttribute;
 import lombok.RequiredArgsConstructor;
 
 /**
@@ -23,7 +25,7 @@ import lombok.RequiredArgsConstructor;
  * including sorting.
  * <p>
  * If the provided result strategy implements {@link com.filipmikolajzeglen.cqrs.core.OrderedResultStrategy} and
- * contains sort orders, those will be used to sort the results. Otherwise, results are sorted by the "id" property in
+ * contains sort orders, those will be used to sort the results. Otherwise, results are sorted by the mapped identifier in
  * ascending order by default.
  * </p>
  *
@@ -38,7 +40,7 @@ public class DatabaseQueryHandler<ENTITY> implements QueryHandler<DatabaseQuery<
     * Handles the given database query with the specified result strategy and sorting.
     * <p>
     * If the result strategy supports sorting and sort orders are provided, results will be sorted accordingly. Otherwise,
-    * results are sorted by the "id" property in ascending order.
+    * results are sorted by the mapped identifier in ascending order.
     * </p>
     *
     * @param query          the database query
@@ -55,9 +57,10 @@ public class DatabaseQueryHandler<ENTITY> implements QueryHandler<DatabaseQuery<
 
    private Boolean handleExist(DatabaseQuery<ENTITY> query, CriteriaBuilder criteriaBuilder)
    {
-      CriteriaQuery<Long> countQuery = buildCountQuery(query, criteriaBuilder);
-      Long count = entityManager.createQuery(countQuery).setMaxResults(1).getSingleResult();
-      return count > 0;
+      CriteriaQuery<Integer> exists = criteriaBuilder.createQuery(Integer.class);
+      Root<ENTITY> root = exists.from(query.getEntityType());
+      exists.select(criteriaBuilder.literal(1)).where(query.toRestrictions(criteriaBuilder, root));
+      return !entityManager.createQuery(exists).setMaxResults(1).getResultList().isEmpty();
    }
 
    private Long handleCount(DatabaseQuery<ENTITY> query, CriteriaBuilder criteriaBuilder)
@@ -75,13 +78,13 @@ public class DatabaseQueryHandler<ENTITY> implements QueryHandler<DatabaseQuery<
       return countQuery;
    }
 
-   private <RESULT> RESULT handleFirst(DatabaseQuery<ENTITY> query, ResultStrategy<ENTITY, RESULT> resultStrategy,
-         CriteriaBuilder criteriaBuilder)
+   private <RESULT> RESULT handleLimited(DatabaseQuery<ENTITY> query, ResultStrategy<ENTITY, RESULT> resultStrategy,
+         CriteriaBuilder criteriaBuilder, int limit)
    {
       CriteriaQuery<ENTITY> criteriaQuery = buildCriteriaQuery(query, criteriaBuilder, resultStrategy);
       TypedQuery<ENTITY> typedQuery = entityManager.createQuery(criteriaQuery);
-      typedQuery.setFirstResult(0);
-      typedQuery.setMaxResults(1);
+      // Two rows distinguish a unique result from an ambiguous one.
+      typedQuery.setMaxResults(limit);
       List<ENTITY> results = typedQuery.getResultList();
       return resultStrategy.expand(results);
    }
@@ -91,20 +94,14 @@ public class DatabaseQueryHandler<ENTITY> implements QueryHandler<DatabaseQuery<
    {
       CriteriaQuery<ENTITY> criteriaQuery = buildCriteriaQuery(query, cb, resultStrategy);
       TypedQuery<ENTITY> typedQuery = entityManager.createQuery(criteriaQuery);
-      int result = resultStrategy.getPage();
+      int page = resultStrategy.getPage();
       int size = resultStrategy.getSize();
-      typedQuery.setFirstResult(result * size);
+      typedQuery.setFirstResult(Math.multiplyExact(page, size));
       typedQuery.setMaxResults(size);
       List<ENTITY> results = typedQuery.getResultList();
-      long totalCount = countTotal(query, cb);
-      int totalPages = size == 0 ? 0 : (int) Math.ceil((double) totalCount / size);
-      return new PagedResult<>(results, result, size, (int) totalCount, totalPages);
-   }
-
-   private long countTotal(DatabaseQuery<ENTITY> query, CriteriaBuilder criteriaBuilder)
-   {
-      CriteriaQuery<Long> countQuery = buildCountQuery(query, criteriaBuilder);
-      return entityManager.createQuery(countQuery).getSingleResult();
+      long totalCount = handleCount(query, cb);
+      int totalPages = Math.toIntExact(Math.ceilDiv(totalCount, size));
+      return new PagedResult<>(results, page, size, totalCount, totalPages);
    }
 
    private SliceResult<ENTITY> handleSlice(DatabaseQuery<ENTITY> query,
@@ -115,7 +112,7 @@ public class DatabaseQueryHandler<ENTITY> implements QueryHandler<DatabaseQuery<
       int offset = resultStrategy.getOffset();
       int limit = resultStrategy.getLimit();
       typedQuery.setFirstResult(offset);
-      typedQuery.setMaxResults(limit + 1);
+      typedQuery.setMaxResults(Math.addExact(limit, 1));
       List<ENTITY> results = typedQuery.getResultList();
       boolean hasNext = results.size() > limit;
       List<ENTITY> content = hasNext ? results.subList(0, limit) : results;
@@ -148,7 +145,7 @@ public class DatabaseQueryHandler<ENTITY> implements QueryHandler<DatabaseQuery<
     * Builds a JPA CriteriaQuery for the given query, criteria builder and result strategy.
     * <p>
     * If the result strategy supports sorting and sort orders are provided, those will be used. Otherwise, results are
-    * sorted by the "id" property in ascending order.
+    * sorted by the mapped identifier in ascending order.
     * </p>
     *
     * @param query           the database query
@@ -164,12 +161,25 @@ public class DatabaseQueryHandler<ENTITY> implements QueryHandler<DatabaseQuery<
       Predicate[] predicates = query.toRestrictions(criteriaBuilder, root);
       criteriaQuery.select(root).where(predicates);
 
-      OrderStrategy<ENTITY> orderStrategy =
-            (resultStrategy instanceof OrderedResultStrategy<?, ?> sortable && !sortable.getOrders().isEmpty())
-                  ? new OrderStrategy.ProvidedSortOrderStrategy<>(sortable.getOrders())
-                  : new OrderStrategy.DefaultOrderStrategy<>();
-
-      criteriaQuery.orderBy(orderStrategy.buildOrders(root, criteriaBuilder));
+      List<Order> orders = new ArrayList<>();
+      var identifiers = new TreeSet<String>();
+      root.getModel().getSingularAttributes().stream()
+            .filter(SingularAttribute::isId)
+            .map(SingularAttribute::getName)
+            .forEach(identifiers::add);
+      if (resultStrategy instanceof OrderedResultStrategy<?, ?> sortable)
+      {
+         for (var order : sortable.getOrders())
+         {
+            var path = root.get(order.getProperty());
+            orders.add(order.getDirection() == com.filipmikolajzeglen.cqrs.core.Order.Direction.ASC
+                  ? criteriaBuilder.asc(path) : criteriaBuilder.desc(path));
+            identifiers.remove(order.getProperty());
+         }
+      }
+      // A stable tie-breaker keeps rows from moving between pages with equal sort keys.
+      identifiers.forEach(id -> orders.add(criteriaBuilder.asc(root.get(id))));
+      criteriaQuery.orderBy(orders);
       return criteriaQuery;
    }
 
@@ -191,13 +201,13 @@ public class DatabaseQueryHandler<ENTITY> implements QueryHandler<DatabaseQuery<
       @Override
       public RESULT visitSingle(ResultStrategy<ENTITY, RESULT> resultStrategy, RESULT result)
       {
-         return handler.handleDefault(query, resultStrategy, criteriaBuilder);
+         return handler.handleLimited(query, resultStrategy, criteriaBuilder, 2);
       }
 
       @Override
       public RESULT visitOptional(ResultStrategy<ENTITY, RESULT> resultStrategy, RESULT result)
       {
-         return handler.handleDefault(query, resultStrategy, criteriaBuilder);
+         return handler.handleLimited(query, resultStrategy, criteriaBuilder, 2);
       }
 
       @Override
@@ -223,7 +233,7 @@ public class DatabaseQueryHandler<ENTITY> implements QueryHandler<DatabaseQuery<
       @Override
       public RESULT visitFirst(ResultStrategy<ENTITY, RESULT> resultStrategy, RESULT result)
       {
-         return handler.handleFirst(query, resultStrategy, criteriaBuilder);
+         return handler.handleLimited(query, resultStrategy, criteriaBuilder, 1);
       }
 
       @Override
@@ -243,40 +253,4 @@ public class DatabaseQueryHandler<ENTITY> implements QueryHandler<DatabaseQuery<
       }
    }
 
-   private sealed interface OrderStrategy<ENTITY>
-   {
-      List<Order> buildOrders(Root<ENTITY> root, CriteriaBuilder cb);
-
-      final class ProvidedSortOrderStrategy<ENTITY> implements OrderStrategy<ENTITY>
-      {
-         private final List<com.filipmikolajzeglen.cqrs.core.Order> orders;
-
-         ProvidedSortOrderStrategy(List<com.filipmikolajzeglen.cqrs.core.Order> orders)
-         {
-            this.orders = orders;
-         }
-
-         @Override
-         public List<Order> buildOrders(Root<ENTITY> root, CriteriaBuilder cb)
-         {
-            List<Order> orders = new ArrayList<>();
-            for (com.filipmikolajzeglen.cqrs.core.Order order : this.orders)
-            {
-               orders.add(order.getDirection() == com.filipmikolajzeglen.cqrs.core.Order.Direction.ASC
-                     ? cb.asc(root.get(order.getProperty()))
-                     : cb.desc(root.get(order.getProperty())));
-            }
-            return orders;
-         }
-      }
-
-      final class DefaultOrderStrategy<ENTITY> implements OrderStrategy<ENTITY>
-      {
-         @Override
-         public List<Order> buildOrders(Root<ENTITY> root, CriteriaBuilder cb)
-         {
-            return List.of(cb.asc(root.get("id")));
-         }
-      }
-   }
 }

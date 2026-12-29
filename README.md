@@ -19,9 +19,11 @@ Add the dependency to your `pom.xml`:
 <dependency>
   <groupId>com.filipmikolajzeglen.cqrs</groupId>
   <artifactId>fmz-cqrs-persistence</artifactId>
-  <version>2.0.4</version>
+  <version>2.0.5-SNAPSHOT</version>
 </dependency>
 ```
+
+This development version uses local snapshots. Install the matching FMZ modules locally before building a consumer.
 
 ## Important for GitHub Packages
 
@@ -102,7 +104,7 @@ DatabaseQueryHandler<MyEntity> handler = new DatabaseQueryHandler<>(entityManage
 List<MyEntity> results = handler.handle(query, ResultStrategy.all());
 
 // Get only the first result
-MyEntity first = handler.handle(query, ResultStrategy.first());
+Optional<MyEntity> first = handler.handle(query, ResultStrategy.first());
 
 // Check if any entity matches the query
 boolean exists = handler.handle(query, ResultStrategy.exist());
@@ -128,51 +130,41 @@ DatabaseSuperCommand<MyEntity> superCommand = DatabaseSuperCommand
 superCommand.execute(entityManager);
 ```
 
-## Controversial Usage
+## Migrating to 2.0.5
 
-### Using `optionally()` with Query Restrictions
-
-In general, the use of `Optional` as a method parameter or field is discouraged in Java, as it can lead to unclear APIs and misuse. However, in the context of query building, there are cases where it is justified and even beneficial.
-
-#### Example
-
-Optional fields that are meant to be used with `optionally()` should be declared as follows:
-
-```java
-// These fields are intended to be used as optional query parameters
-private Optional<String> optionalName = Optional.empty();
-private Optional<Collection<Long>> optionalIds = Optional.empty();
-```
-
-This way, you can safely assign values to these fields only when the restriction should be applied, and leave them empty otherwise.
-
-Suppose you want to build a query where some restrictions should only be applied if the value is present (e.g., provided by the secureUser). You can use the `optionally()` modifier to express this intent:
+- Use `where(DatabaseQuery)` with a nonempty filter for the same entity. The deprecated `where(Query)` bridge
+  rejects unsupported queries. A missing filter, a missing predicate or an empty assignment list fails before SQL.
+  To deliberately update an entire table use `DatabaseSuperCommand.update(MyEntity.class).set("active", false).allRows()`.
+- Include required ownership restrictions independently of optional search fields. A custom predicate can still
+  match every row. The library cannot infer authorization or tenant boundaries.
+- Execute bulk commands through the registered `DatabaseSuperCommandHandler` inside a write transaction.
+  Criteria updates bypass managed instances and per-entity version checks. Flush pending changes first and
+  clear or refresh affected instances before re-reading them in the same persistence context.
+- `in(List.of())` and `inIfPresent(Optional.of(List.of()))` match zero rows. An empty `Optional` skips the filter.
+  A `null` element inside a collection includes SQL NULL. Use `isNull()` for scalar SQL NULL.
+- `optionally()` is deprecated. Supplied raw values now apply the filter. Prefer `equalToIfPresent` and `inIfPresent`
+  for explicit omission. Built queries snapshot their restriction lists and IN collections. Keep values captured
+  by custom predicates immutable.
 
 ```java
-DatabaseQuery<MyEntity> query = DatabaseQuery.<MyEntity>builder(MyEntity.class)
-    .property(MyEntity::getName).optionally().equalTo(optionalName)
-    .property(MyEntity::getId).optionally().in(optionalIds)
+DatabaseQuery<MyEntity> scoped = DatabaseQuery.builder(MyEntity.class)
+    .property(MyEntity::getOwnerId).equalTo(ownerId)
+    .property(MyEntity::getId).in(allowedIds)
+    .property(MyEntity::getName).equalToIfPresent(Optional.ofNullable(name))
     .build();
+
+int changed = dispatcher.execute(DatabaseSuperCommand.update(MyEntity.class)
+    .set(MyEntity::setActive, true).where(scoped));
 ```
-
-Here, `optionalName` is of type `Optional<String>` and `optionalIds` is of type `Optional<Collection<Long>>`. If the optionals are empty, the corresponding restrictions are not added to the query.
-
-#### Why is this justified?
-
-- **Declarative intent:** The use of `optionally()` makes it explicit that the restriction should only be applied if the value is present.
-- **Avoids boilerplate:** Without this, you would need to write imperative code to conditionally add restrictions, making the query builder less fluent and more error-prone.
-- **Query semantics:** In query construction, the presence or absence of a restriction is a first-class concern, and `Optional` is a natural fit for this use case.
-
-#### Why is this an exception?
-
-- **Not for general use:** This pattern should not be used for regular business logic, DTOs, or method signatures outside of query construction.
-- **Exception to the rule:** Treat this as a pragmatic exception, justified only by the need for expressive and concise query building. Do not generalize this approach to other parts of your codebase.
 
 ## Sorting Support in Result Strategies
 
 Some result strategy types support sorting of results. These implement the `OrderedResultStrategy` interface, which allows you to specify the order of returned elements by one or more properties.
 
-> **Note:** If you do not provide your own sorting to `DatabaseQuery`, results will be sorted by the `"id"` column in ascending order by default.
+The handler appends mapped identifier attributes in ascending order to break ties unless explicitly ordered.
+Map public sort keys to allowed entity attributes before dispatch. `paged(page, size)` loads one page and counts
+matches separately. `totalElements` is a `long`. An unrepresentable `int` page count fails explicitly.
+`sliced(offset, limit)` reads one extra row to determine `hasNext` without counting.
 
 ### Supported ResultStrategy Types
 
@@ -192,13 +184,13 @@ To specify sorting, use the `orderedByAsc(property)` or `orderedByDesc(property)
 // Sort ascending by the "name" field
 List<MyEntity> entities = handler.handle(
     query,
-    ResultStrategy.all().orderedByAsc("name")
+    ResultStrategy.<MyEntity>all().orderedByAsc("name")
 );
 
 // Sort descending by "createdAt", then ascending by "name"
 PagedResult<MyEntity> page = handler.handle(
     query,
-    ResultStrategy.paged(0, 10, totalCount)
+    ResultStrategy.<MyEntity>paged(0, 10)
         .orderedByDesc("createdAt")
         .orderedByAsc("name")
 );
@@ -209,7 +201,7 @@ PagedResult<MyEntity> page = handler.handle(
 You can retrieve the list of declared sort orders using the `getOrders()` method:
 
 ```java
-OrderedResultStrategy<MyEntity, ?> resultStrategy = ResultStrategy.all()
+OrderedResultStrategy<MyEntity, ?> resultStrategy = ResultStrategy.<MyEntity>all()
     .orderedByAsc("name")
     .orderedByDesc("createdAt");
 

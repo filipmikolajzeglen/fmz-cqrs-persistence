@@ -2,7 +2,10 @@ package com.filipmikolajzeglen.cqrs.persistence.database;
 
 import java.beans.Introspector;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
 
 import com.filipmikolajzeglen.cqrs.core.Command;
 import com.filipmikolajzeglen.cqrs.core.Query;
@@ -49,7 +52,6 @@ public abstract class DatabaseSuperCommand<ENTITY> extends Command<Integer>
    {
       private final Class<ENTITY> entityClass;
       private final List<Setter<ENTITY>> setters = new ArrayList<>();
-      private Query<ENTITY> query;
 
       public UpdateBuilder(Class<ENTITY> entityClass)
       {
@@ -83,16 +85,31 @@ public abstract class DatabaseSuperCommand<ENTITY> extends Command<Integer>
          return this;
       }
 
-      /**
-       * Specifies the criteria for selecting entities to update.
-       *
-       * @param query the query defining the criteria
-       * @return the update command
-       */
+      /** Require a filter for the same entity. An omitted filter must never imply an unrestricted write. */
+      public DatabaseSuperCommand<ENTITY> where(DatabaseQuery<ENTITY> query)
+      {
+         if (query == null || !entityClass.equals(query.getEntityType()) || query.getRestrictions().isEmpty())
+         {
+            throw new IllegalArgumentException("Expected a non-empty filter for " + entityClass.getName());
+         }
+         return new UpdateCommand<>(entityClass, setters, Optional.of(query));
+      }
+
+      /** Compatibility bridge for callers using the general query type. */
+      @Deprecated
       public DatabaseSuperCommand<ENTITY> where(Query<ENTITY> query)
       {
-         this.query = query;
-         return new UpdateCommand<>(entityClass, setters, query);
+         if (!(query instanceof DatabaseQuery<ENTITY> filter))
+         {
+            throw new IllegalArgumentException("Bulk updates require a DatabaseQuery. Use allRows() for all rows.");
+         }
+         return where(filter);
+      }
+
+      /** Explicitly update every row of the mapped entity. */
+      public DatabaseSuperCommand<ENTITY> allRows()
+      {
+         return new UpdateCommand<>(entityClass, setters, Optional.empty());
       }
    }
 
@@ -156,12 +173,16 @@ public abstract class DatabaseSuperCommand<ENTITY> extends Command<Integer>
    {
       private final Class<ENTITY> entityClass;
       private final List<Setter<ENTITY>> setters;
-      private final Query<ENTITY> query;
+      private final Optional<DatabaseQuery<ENTITY>> query;
 
-      UpdateCommand(Class<ENTITY> entityClass, List<Setter<ENTITY>> setters, Query<ENTITY> query)
+      UpdateCommand(Class<ENTITY> entityClass, List<Setter<ENTITY>> setters, Optional<DatabaseQuery<ENTITY>> query)
       {
          this.entityClass = entityClass;
-         this.setters = setters;
+         if (setters.isEmpty())
+         {
+            throw new IllegalArgumentException("At least one assignment is required");
+         }
+         this.setters = List.copyOf(setters);
          this.query = query;
       }
 
@@ -174,26 +195,15 @@ public abstract class DatabaseSuperCommand<ENTITY> extends Command<Integer>
 
          setters.forEach(setter -> setter.applyToCriteria(update, root));
 
-         if (query instanceof ConstrainingQuery<?> constraining)
-         {
-            @SuppressWarnings("unchecked")
-            Predicate[] predicates = ((ConstrainingQuery<ENTITY>) constraining).toRestrictions(cb, root);
-            update.where(predicates);
-            return entityManager.createQuery(update).executeUpdate();
-         }
-         else
-         {
-            List<ENTITY> allEntities = entityManager.createQuery(
-                  "SELECT e FROM " + entityClass.getSimpleName() + " e", entityClass
-            ).getResultList();
-
-            for (ENTITY entity : allEntities)
+         query.ifPresent(filter -> {
+            Predicate[] predicates = filter.toRestrictions(cb, root);
+            if (predicates == null || predicates.length == 0 || Arrays.stream(predicates).anyMatch(Objects::isNull))
             {
-               setters.forEach(setter -> setter.applyToEntity(entity));
-               entityManager.merge(entity);
+               throw new IllegalArgumentException("Missing bulk update predicate");
             }
-            return allEntities.size();
-         }
+            update.where(predicates);
+         });
+         return entityManager.createQuery(update).executeUpdate();
       }
    }
 }

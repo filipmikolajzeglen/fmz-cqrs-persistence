@@ -9,7 +9,6 @@ import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import lombok.Getter;
-import lombok.RequiredArgsConstructor;
 
 /**
  * Represents a database query with restrictions for a specific entity type.
@@ -17,12 +16,17 @@ import lombok.RequiredArgsConstructor;
  * @param <ENTITY> the entity type
  */
 @Getter
-@RequiredArgsConstructor
 public class DatabaseQuery<ENTITY> extends Query<ENTITY> implements ConstrainingQuery<ENTITY>
 {
    private final Class<ENTITY> entityType;
 
    private final List<Restriction<ENTITY>> restrictions;
+
+   public DatabaseQuery(Class<ENTITY> entityType, List<Restriction<ENTITY>> restrictions)
+   {
+      this.entityType = entityType;
+      this.restrictions = List.copyOf(restrictions);
+   }
 
    /**
     * Converts the query restrictions to an array of JPA predicates.
