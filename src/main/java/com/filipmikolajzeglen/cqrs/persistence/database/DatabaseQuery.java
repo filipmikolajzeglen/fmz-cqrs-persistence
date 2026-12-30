@@ -1,10 +1,15 @@
 package com.filipmikolajzeglen.cqrs.persistence.database;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.BiFunction;
 
+import com.filipmikolajzeglen.cqrs.core.Order;
 import com.filipmikolajzeglen.cqrs.core.Query;
+import jakarta.persistence.Tuple;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
@@ -21,11 +26,21 @@ public class DatabaseQuery<ENTITY> extends Query<ENTITY> implements Constraining
    private final Class<ENTITY> entityType;
 
    private final List<Restriction<ENTITY>> restrictions;
+   private final List<String> selectedProperties;
+   private final List<Order> fallbackOrders;
 
    public DatabaseQuery(Class<ENTITY> entityType, List<Restriction<ENTITY>> restrictions)
    {
-      this.entityType = entityType;
+      this(entityType, restrictions, List.of(), List.of());
+   }
+
+   private DatabaseQuery(Class<ENTITY> entityType, List<Restriction<ENTITY>> restrictions,
+         List<String> selectedProperties, List<Order> fallbackOrders)
+   {
+      this.entityType = Objects.requireNonNull(entityType);
       this.restrictions = List.copyOf(restrictions);
+      this.selectedProperties = List.copyOf(selectedProperties);
+      this.fallbackOrders = List.copyOf(fallbackOrders);
    }
 
    /**
@@ -41,6 +56,30 @@ public class DatabaseQuery<ENTITY> extends Query<ENTITY> implements Constraining
       return restrictions.stream()
             .map(r -> r.toPredicate(cb, root))
             .toArray(Predicate[]::new);
+   }
+
+   static List<String> validateProperties(List<String> properties)
+   {
+      if (properties.isEmpty() || properties.stream().anyMatch(String::isBlank)
+            || new HashSet<>(properties).size() != properties.size())
+      {
+         throw new IllegalArgumentException("Select at least one distinct, non-blank attribute");
+      }
+      return List.copyOf(properties);
+   }
+
+   /** Select basic attributes by getter. End the selection with into(Dto.class) or asTuple(). */
+   @SafeVarargs
+   public final DatabaseProjectionQuery.Columns<ENTITY> select(PropertyBuilder.Getter<ENTITY, ?>... getters)
+   {
+      return new DatabaseProjectionQuery.Columns<>(this, Arrays.stream(getters)
+            .map(PropertyBuilder::propertyNameFrom).toList());
+   }
+
+   /** Select mapped attribute names, in constructor order. */
+   public DatabaseProjectionQuery.Columns<ENTITY> select(String... properties)
+   {
+      return new DatabaseProjectionQuery.Columns<>(this, List.of(properties));
    }
 
    /**
@@ -64,6 +103,8 @@ public class DatabaseQuery<ENTITY> extends Query<ENTITY> implements Constraining
    {
       private final Class<ENTITY> entityType;
       private final List<Restriction<ENTITY>> restrictions = new ArrayList<>();
+      private final List<Order> fallbackOrders = new ArrayList<>();
+      private List<String> selectedProperties = List.of();
 
       public Builder(Class<ENTITY> entityType)
       {
@@ -107,6 +148,65 @@ public class DatabaseQuery<ENTITY> extends Query<ENTITY> implements Constraining
          return this;
       }
 
+      /** Select the basic attributes to populate on an unmanaged read-only instance. */
+      @SafeVarargs
+      public final Builder<ENTITY> select(PropertyBuilder.Getter<ENTITY, ?>... getters)
+      {
+         return select(Arrays.stream(getters).map(PropertyBuilder::propertyNameFrom).toArray(String[]::new));
+      }
+
+      /** Replace the current selection. Explicitly empty selections are invalid. */
+      public Builder<ENTITY> select(String... properties)
+      {
+         selectedProperties = validateProperties(List.of(properties));
+         return this;
+      }
+
+      /** Restore the default managed-entity query. */
+      public Builder<ENTITY> selectAll()
+      {
+         selectedProperties = List.of();
+         return this;
+      }
+
+      /** Order by this property after any explicit strategy keys and before identifier tie-breakers. */
+      public Builder<ENTITY> orderBy(String property, Order.Direction direction)
+      {
+         if (property.isBlank())
+         {
+            throw new IllegalArgumentException("Expected a non-blank sort property");
+         }
+         fallbackOrders.add(new Order(property, Objects.requireNonNull(direction)));
+         return this;
+      }
+
+      public Builder<ENTITY> orderBy(PropertyBuilder.Getter<ENTITY, ?> getter, Order.Direction direction)
+      {
+         return orderBy(PropertyBuilder.propertyNameFrom(getter), direction);
+      }
+
+      /** Explicit spelling of the same fallback ordering as orderBy. */
+      public Builder<ENTITY> withFallbackOrderBy(String property, Order.Direction direction)
+      {
+         return orderBy(property, direction);
+      }
+
+      public Builder<ENTITY> withFallbackOrderBy(PropertyBuilder.Getter<ENTITY, ?> getter, Order.Direction direction)
+      {
+         return orderBy(getter, direction);
+      }
+
+      /** Optionally construct a DTO directly using its constructor. */
+      public <T> DatabaseProjectionQuery<ENTITY, T> into(Class<T> type)
+      {
+         return new DatabaseProjectionQuery.Columns<>(build(), selectedProperties).into(type);
+      }
+
+      public DatabaseProjectionQuery<ENTITY, Tuple> asTuple()
+      {
+         return new DatabaseProjectionQuery.Columns<>(build(), selectedProperties).asTuple();
+      }
+
       /**
        * Builds the {@link DatabaseQuery} instance.
        *
@@ -114,7 +214,7 @@ public class DatabaseQuery<ENTITY> extends Query<ENTITY> implements Constraining
        */
       public DatabaseQuery<ENTITY> build()
       {
-         return new DatabaseQuery<>(entityType, restrictions);
+         return new DatabaseQuery<>(entityType, restrictions, selectedProperties, fallbackOrders);
       }
    }
 }

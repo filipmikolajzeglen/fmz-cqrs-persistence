@@ -46,10 +46,15 @@ class DBSpecification extends Specification {
             // Dodaj skanowanie encji z katalogu testowego
             "hibernate.archive.autodetection"  : "class"
       ]
+      props.putAll(additionalProperties())
       entityManagerFactory = Persistence.createEntityManagerFactory("test-persistence-unit", props)
       entityManager = entityManagerFactory.createEntityManager()
       entityTransaction = entityManager.transaction
       entityTransaction.begin()
+   }
+
+   protected Map<String, Object> additionalProperties() {
+      return [:]
    }
 
    final def cleanup() {

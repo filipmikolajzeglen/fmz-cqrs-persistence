@@ -8,7 +8,6 @@ import java.util.Objects;
 import java.util.Optional;
 
 import com.filipmikolajzeglen.cqrs.core.Command;
-import com.filipmikolajzeglen.cqrs.core.Query;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaUpdate;
@@ -93,17 +92,6 @@ public abstract class DatabaseSuperCommand<ENTITY> extends Command<Integer>
             throw new IllegalArgumentException("Expected a non-empty filter for " + entityClass.getName());
          }
          return new UpdateCommand<>(entityClass, setters, Optional.of(query));
-      }
-
-      /** Compatibility bridge for callers using the general query type. */
-      @Deprecated
-      public DatabaseSuperCommand<ENTITY> where(Query<ENTITY> query)
-      {
-         if (!(query instanceof DatabaseQuery<ENTITY> filter))
-         {
-            throw new IllegalArgumentException("Bulk updates require a DatabaseQuery. Use allRows() for all rows.");
-         }
-         return where(filter);
       }
 
       /** Explicitly update every row of the mapped entity. */

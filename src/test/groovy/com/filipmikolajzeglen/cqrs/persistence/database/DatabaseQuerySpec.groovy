@@ -285,11 +285,11 @@ class DatabaseQuerySpec extends DBSpecification {
       query.restrictions.size() == 1
    }
 
-   def "should skip omitted values with optionally()"() {
+   def "should skip absent equality and collection filters"() {
       given:
       def query = DatabaseQuery.builder(DummyDatabaseEntity)
-            .property(DummyDatabaseEntity::getName).optionally().equalTo(null)
-            .property(DummyDatabaseEntity::getId).optionally().in(Optional.empty())
+            .property(DummyDatabaseEntity::getName).equalToIfPresent(Optional.empty())
+            .property(DummyDatabaseEntity::getId).inIfPresent(Optional.empty())
             .build()
 
       when:
@@ -300,11 +300,11 @@ class DatabaseQuerySpec extends DBSpecification {
       result.size() == 17
    }
 
-   def "optionally must preserve provided raw values"() {
+   def "optional filters must preserve provided values"() {
       given:
       def query = DatabaseQuery.builder(DummyDatabaseEntity)
-            .property(DummyDatabaseEntity::getName).optionally().equalTo('John')
-            .property(DummyDatabaseEntity::getId).optionally().in([1L, 3L, 5L])
+            .property(DummyDatabaseEntity::getName).equalToIfPresent(Optional.of('John'))
+            .property(DummyDatabaseEntity::getId).inIfPresent(Optional.of([1L, 3L, 5L]))
             .build()
 
       when:
@@ -526,12 +526,12 @@ class DatabaseQuerySpec extends DBSpecification {
       result2.size() == 2
       result2*.id.sort() == [nested1.id, nested2.id].sort()
 
-      when: "Query by nested property using then() and optionally()"
+      when: "Query by nested property using then() and equalToIfPresent()"
       def query3 = DatabaseQuery.builder(NestedSuperEntity)
             .property(NestedSuperEntity::getSuperEntity)
             .then(SuperEntity::getDummyDatabaseEntity)
             .then(DummyDatabaseEntity::getId)
-            .optionally().equalTo(null)
+            .equalToIfPresent(Optional.empty())
             .build()
       def result3 = new DatabaseQueryHandler<NestedSuperEntity>(entityManager)
             .handle(query3, ResultStrategy.all())

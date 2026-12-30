@@ -1,7 +1,6 @@
 package com.filipmikolajzeglen.cqrs.persistence.database
 
 import com.filipmikolajzeglen.cqrs.core.DispatcherRegistry
-import com.filipmikolajzeglen.cqrs.core.Query
 import com.filipmikolajzeglen.cqrs.persistence.DBSpecification
 
 class DatabaseSuperCommandSpec extends DBSpecification {
@@ -104,7 +103,11 @@ class DatabaseSuperCommandSpec extends DBSpecification {
       e.message == "Not supported yet."
    }
 
-   private static class UnsupportedQuery extends Query<DummyDatabaseEntity> {}
+   def "bulk updates only accept DatabaseQuery as their filter type"() {
+      expect:
+      DatabaseSuperCommand.UpdateBuilder.declaredMethods.findAll { it.name == 'where' }*.parameterTypes*.toList() ==
+            [[DatabaseQuery]]
+   }
 
    def "reject #reason instead of broadening the update"() {
       when:
@@ -119,7 +122,6 @@ class DatabaseSuperCommandSpec extends DBSpecification {
 
       where:
       reason             | filter
-      'unsupported type' | new UnsupportedQuery()
       'missing query'    | null
       'no predicates'    | DatabaseQuery.builder(DummyDatabaseEntity).build()
       'null predicate'   | DatabaseQuery.builder(DummyDatabaseEntity).withRestriction({ cb, root -> null }).build()

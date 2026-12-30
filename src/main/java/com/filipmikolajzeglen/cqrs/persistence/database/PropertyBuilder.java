@@ -38,11 +38,6 @@ public class PropertyBuilder<ENTITY, PROPERTY>
    private final NegationStrategy negationStrategy;
 
    /**
-    * Strategy for handling optional restrictions.
-    */
-   private final OptionalityStrategy optionality;
-
-   /**
     * List of strategies for resolving nested property paths (for then() chaining).
     */
    private final List<PathStepStrategy> pathStepStrategies;
@@ -55,7 +50,7 @@ public class PropertyBuilder<ENTITY, PROPERTY>
     */
    public PropertyBuilder(DatabaseQuery.Builder<ENTITY> parent, Getter<ENTITY, PROPERTY> accessor)
    {
-      this(parent, AccessorStrategy.byGetter(accessor), NegationStrategy.INITIAL, OptionalityStrategy.ALWAYS,
+      this(parent, AccessorStrategy.byGetter(accessor), NegationStrategy.INITIAL,
             List.of(PathStepStrategy.getter(accessor)));
    }
 
@@ -67,7 +62,7 @@ public class PropertyBuilder<ENTITY, PROPERTY>
     */
    public PropertyBuilder(DatabaseQuery.Builder<ENTITY> parent, String rawAccessor)
    {
-      this(parent, AccessorStrategy.byName(rawAccessor), NegationStrategy.INITIAL, OptionalityStrategy.ALWAYS,
+      this(parent, AccessorStrategy.byName(rawAccessor), NegationStrategy.INITIAL,
             List.of(PathStepStrategy.name(rawAccessor)));
    }
 
@@ -75,13 +70,12 @@ public class PropertyBuilder<ENTITY, PROPERTY>
     * Internal constructor for advanced usage with path steps.
     */
    private PropertyBuilder(DatabaseQuery.Builder<ENTITY> parent,
-         AccessorStrategy<ENTITY> accessorStrategy, NegationStrategy negationStrategy, OptionalityStrategy optionality,
+         AccessorStrategy<ENTITY> accessorStrategy, NegationStrategy negationStrategy,
          List<PathStepStrategy> pathStepStrategies)
    {
       this.parent = parent;
       this.accessorStrategy = accessorStrategy;
       this.negationStrategy = negationStrategy;
-      this.optionality = optionality;
       this.pathStepStrategies = pathStepStrategies;
    }
 
@@ -92,18 +86,7 @@ public class PropertyBuilder<ENTITY, PROPERTY>
     */
    public PropertyBuilder<ENTITY, PROPERTY> not()
    {
-      return new PropertyBuilder<>(parent, accessorStrategy, negationStrategy.negate(), optionality, pathStepStrategies);
-   }
-
-   /**
-    * Skips omitted values. Prefer equalToIfPresent or inIfPresent for optional filters.
-    *
-    * @return a new property builder with an optionally flag set
-    */
-   @Deprecated
-   public PropertyBuilder<ENTITY, PROPERTY> optionally()
-   {
-      return new PropertyBuilder<>(parent, accessorStrategy, negationStrategy, OptionalityStrategy.OPTIONAL, pathStepStrategies);
+      return new PropertyBuilder<>(parent, accessorStrategy, negationStrategy.negate(), pathStepStrategies);
    }
 
    /**
@@ -114,10 +97,6 @@ public class PropertyBuilder<ENTITY, PROPERTY>
     */
    public DatabaseQuery.Builder<ENTITY> equalTo(PROPERTY property)
    {
-      if (!optionality.shouldApply(property))
-      {
-         return parent;
-      }
       return addRestriction((criteriaBuilder, root) -> {
          Path<?> path = resolvePath(root);
          return criteriaBuilder.equal(path, property);
@@ -133,7 +112,7 @@ public class PropertyBuilder<ENTITY, PROPERTY>
    @SuppressWarnings({ "OptionalUsedAsFieldOrParameterType" })
    public DatabaseQuery.Builder<ENTITY> equalTo(Optional<PROPERTY> propertyOpt)
    {
-      return optionality.shouldApply(propertyOpt) ? equalToIfPresent(propertyOpt) : parent;
+      return equalToIfPresent(propertyOpt);
    }
 
    /** An empty Optional omits the filter. */
@@ -171,10 +150,6 @@ public class PropertyBuilder<ENTITY, PROPERTY>
    /** An empty set matches no rows. A null element selects SQL NULL. */
    public DatabaseQuery.Builder<ENTITY> in(Collection<PROPERTY> properties)
    {
-      if (!optionality.shouldApply(properties))
-      {
-         return parent;
-      }
       List<PROPERTY> values = properties.stream().filter(Objects::nonNull).toList();
       boolean includesNull = values.size() != properties.size();
       return addRestriction((cb, root) -> {
@@ -190,7 +165,7 @@ public class PropertyBuilder<ENTITY, PROPERTY>
 
    public DatabaseQuery.Builder<ENTITY> in(Optional<? extends Collection<PROPERTY>> properties)
    {
-      return optionality.shouldApply(properties) ? inIfPresent(properties) : parent;
+      return inIfPresent(properties);
    }
 
    /** Only an absent selection omits the filter. */
@@ -220,6 +195,12 @@ public class PropertyBuilder<ENTITY, PROPERTY>
    public interface Getter<E, V> extends FunctionalReference
    {
       V get(E entity);
+   }
+
+   static String propertyNameFrom(Getter<?, ?> getter)
+   {
+      String name = getter.introspect().referencedMethod().getName();
+      return Introspector.decapitalize(name.replaceFirst("^(get|is)(?=[A-Z])", ""));
    }
 
    /**
@@ -298,13 +279,6 @@ public class PropertyBuilder<ENTITY, PROPERTY>
          {
             String propertyName = propertyNameFrom(getter);
             return root.get(propertyName);
-         }
-
-         private String propertyNameFrom(PropertyBuilder.Getter<ENTITY, PROPERTY> getter)
-         {
-            FunctionalReference.Introspection introspection = getter.introspect();
-            String methodName = introspection.referencedMethod().getName();
-            return Introspector.decapitalize(methodName.replaceFirst("^(get|is)", ""));
          }
       }
 
@@ -398,43 +372,6 @@ public class PropertyBuilder<ENTITY, PROPERTY>
    }
 
    /**
-    * Strategy for handling optional restrictions.
-    */
-   sealed interface OptionalityStrategy
-   {
-      /**
-       * Determines if the restriction should be applied for the given value.
-       *
-       * @param value the value to check (maybe Optional or direct value)
-       * @return true if restriction should be applied, false otherwise
-       */
-      @SuppressWarnings("BooleanMethodIsAlwaysInverted")
-      boolean shouldApply(Object value);
-
-      OptionalityStrategy ALWAYS = new AlwaysStrategy();
-
-      OptionalityStrategy OPTIONAL = new OptionalStrategy();
-
-      final class AlwaysStrategy implements OptionalityStrategy
-      {
-         @Override
-         public boolean shouldApply(Object value)
-         {
-            return true;
-         }
-      }
-
-      final class OptionalStrategy implements OptionalityStrategy
-      {
-         @Override
-         public boolean shouldApply(Object value)
-         {
-            return value != null && (!(value instanceof Optional<?> opt) || opt.isPresent());
-         }
-      }
-   }
-
-   /**
     * Adds a nested property step using a getter reference.
     *
     * @param getter the getter for the next property in the path
@@ -444,7 +381,7 @@ public class PropertyBuilder<ENTITY, PROPERTY>
    {
       List<PathStepStrategy> newSteps = new ArrayList<>(this.pathStepStrategies);
       newSteps.add(PathStepStrategy.getter(getter));
-      return new PropertyBuilder<>(parent, accessorStrategy, negationStrategy, optionality, newSteps);
+      return new PropertyBuilder<>(parent, accessorStrategy, negationStrategy, newSteps);
    }
 
    /**
@@ -457,7 +394,7 @@ public class PropertyBuilder<ENTITY, PROPERTY>
    {
       List<PathStepStrategy> newSteps = new ArrayList<>(this.pathStepStrategies);
       newSteps.add(PathStepStrategy.name(propertyName));
-      return new PropertyBuilder<>(parent, accessorStrategy, negationStrategy, optionality, newSteps);
+      return new PropertyBuilder<>(parent, accessorStrategy, negationStrategy, newSteps);
    }
 
    /**
@@ -526,13 +463,6 @@ public class PropertyBuilder<ENTITY, PROPERTY>
          {
             String propertyName = propertyNameFrom(getter);
             return from.get(propertyName);
-         }
-
-         private String propertyNameFrom(Getter<?, ?> getter)
-         {
-            FunctionalReference.Introspection introspection = getter.introspect();
-            String methodName = introspection.referencedMethod().getName();
-            return Introspector.decapitalize(methodName.replaceFirst("^(get|is)", ""));
          }
       }
 
