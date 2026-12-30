@@ -115,6 +115,30 @@ boolean exists = performer.perform(query, ResultStrategy.exist());
 long count = performer.perform(query, ResultStrategy.count());
 ```
 
+## Supplied and omitted arguments
+
+Install `com.filipmikolajzeglen:fmz-values:1.0.0-SNAPSHOT` before building locally. Use `com.filipmikolajzeglen.values.Input` for filter arguments and optional columns. Resolve any `Choice` in the command or query that owns the default.
+
+```java
+Input<Boolean> active = Input.of(false);
+Input<List<Long>> ids = Input.omitted();
+Input<List<PropertyBuilder.Getter<MyEntity, ?>>> columns = Input.of(List.of(MyEntity::getName));
+var query = DatabaseQuery.builder(MyEntity.class)
+    .optionally().columns(columns)
+    .property(MyEntity::getId).optionally().in(ids)
+    .property(MyEntity::isActive).optionally().equalTo(active)
+    .build();
+```
+
+| Input argument | `equalTo` | `in` | `columns` |
+| --- | --- | --- | --- |
+| `Input.omitted()` | Skip filter | Skip filter | Keep current selection |
+| `Input.of(null)` | `IS NULL`, or `IS NOT NULL` after `not()` | Reject | Reject |
+| `Input.of(List.of())` | — | Match no rows | Keep current selection |
+| Concrete value | Compare, including false | Filter by the IDs | Select those columns |
+
+A missing restriction alone never authorizes a bulk update. See [query tests](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/database/DatabaseProjectionSpec.groovy).
+
 ## Select only the columns you need
 
 ```java
@@ -152,7 +176,7 @@ or update them. For an API response, expose a DTO so unset fields cannot leak as
 
 - Omit `select` or call `selectAll()` to request normal entities. A second `select` replaces the first.
 - Use `.select(getters)` for a required, nonempty collection of getter references.
-- Use `.optionally().columns(columns)` for a nullable collection or an `Optional` containing a collection.
+- Use `.optionally().columns(columns)` for a `Input`, a nullable collection or an `Optional` containing a collection.
   A missing value or empty collection keeps the current selection unchanged. A fresh builder loads the full
   entity. `.select(columns)` also accepts an `Optional` with the same behavior.
 - Pass getter references or mapped attribute names. Use direct JPA basic attributes and a no-argument

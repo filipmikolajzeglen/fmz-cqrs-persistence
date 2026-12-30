@@ -1,5 +1,7 @@
 package com.filipmikolajzeglen.cqrs.persistence.database
 
+import com.filipmikolajzeglen.values.Input
+
 import java.util.function.Function
 
 import com.filipmikolajzeglen.cqrs.core.DispatcherRegistry
@@ -416,5 +418,57 @@ class DatabaseProjectionSpec extends DBSpecification {
 
       expect:
       dispatcher.perform(query, ResultStrategy.all())*.id == [2L]
+   }
+
+   def "input selection retains omitted versus explicit null in SQL - #scenario"() {
+      given:
+      def query = ServiceRow.withInputs(number, ids)
+      sql.clear()
+
+      when:
+      def results = dispatcher.perform(query, ResultStrategy.all())
+
+      then:
+      results.size() == count
+      selected(sql.first()) == 'name,number'
+      if (number.isSupplied() && number.get() == null) {
+         assert results.every { it.number == null }
+         assert sql.first().toLowerCase().contains(' is null')
+      }
+
+      where:
+      scenario      | number          | ids                    | count
+      'missing'     | Input.omitted() | Input.omitted()        | 17
+      'SQL null'    | Input.of(null)  | Input.omitted()        | 4
+      'concrete'    | Input.of(2500L) | Input.omitted()        | 1
+      'empty scope' | Input.omitted() | Input.of([])           | 0
+      'both inputs' | Input.of(null)  | Input.of([1L, 6L, 7L]) | 2
+   }
+
+   def "input omission preserves the prior selection and NOT applies to explicit null"() {
+      given:
+      def query = DatabaseQuery.builder(DummyDatabaseEntity).select('number')
+            .optionally().columns(Input.omitted())
+            .optionally().columns(Input.of([]))
+            .property('number').not().optionally().equalTo(Input.of(null)).build()
+
+      expect:
+      query.selectedProperties == ['number']
+      dispatcher.perform(query, ResultStrategy.count()) == 13L
+      dispatcher.perform(query, ResultStrategy.all()).every { it.number != null }
+   }
+
+   def "null collection payloads never silently remove the projection or an IN filter"() {
+      when:
+      DatabaseQuery.builder(DummyDatabaseEntity).optionally().columns(Input.of(null))
+
+      then:
+      thrown(NullPointerException)
+
+      when:
+      DatabaseQuery.builder(DummyDatabaseEntity).property('id').optionally().in(Input.of(null))
+
+      then:
+      thrown(NullPointerException)
    }
 }

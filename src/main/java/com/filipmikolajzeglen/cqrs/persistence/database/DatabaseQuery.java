@@ -11,6 +11,7 @@ import java.util.function.BiFunction;
 
 import com.filipmikolajzeglen.cqrs.core.Order;
 import com.filipmikolajzeglen.cqrs.core.Query;
+import com.filipmikolajzeglen.values.Input;
 import jakarta.persistence.Tuple;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Predicate;
@@ -100,6 +101,12 @@ public class DatabaseQuery<ENTITY> extends Query<ENTITY> implements Constraining
    public interface OptionalSelection<ENTITY>
    {
       Builder<ENTITY> columns(Optional<? extends Collection<? extends PropertyBuilder.Getter<ENTITY, ?>>> columns);
+
+      /** Omission and an empty collection keep the current selection. Explicit null is invalid. */
+      default Builder<ENTITY> columns(Input<? extends Collection<? extends PropertyBuilder.Getter<ENTITY, ?>>> columns)
+      {
+         return columns(columns.isSupplied() ? Optional.of(columns.getNotNull()) : Optional.empty());
+      }
 
       default Builder<ENTITY> columns(Collection<? extends PropertyBuilder.Getter<ENTITY, ?>> columns)
       {

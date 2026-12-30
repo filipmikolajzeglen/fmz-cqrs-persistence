@@ -1,5 +1,7 @@
 package com.filipmikolajzeglen.cqrs.persistence.database
 
+import com.filipmikolajzeglen.values.Input
+
 import com.filipmikolajzeglen.cqrs.core.DispatcherRegistry
 import com.filipmikolajzeglen.cqrs.persistence.DBSpecification
 
@@ -163,5 +165,18 @@ class DatabaseSuperCommandSpec extends DBSpecification {
 
       then:
       thrown(IllegalArgumentException)
+   }
+
+   def "an omitted input cannot authorize a bulk update and an empty scope updates no rows"() {
+      given:
+      def change = DatabaseSuperCommand.update(DummyDatabaseEntity).set('name', 'changed')
+      def builder = DatabaseQuery.builder(DummyDatabaseEntity)
+
+      when:
+      change.where(builder.property('id').optionally().equalTo(Input.omitted()).build()).execute(entityManager)
+
+      then:
+      thrown(IllegalArgumentException)
+      change.where(builder.property('id').optionally().in(Input.of([])).build()).execute(entityManager) == 0
    }
 }

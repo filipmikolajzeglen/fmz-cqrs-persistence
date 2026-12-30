@@ -8,6 +8,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BiFunction;
 
+import com.filipmikolajzeglen.values.Input;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
@@ -99,6 +100,16 @@ public class PropertyBuilder<ENTITY, PROPERTY>
    {
       private OptionalProperty() {}
 
+      /** Omission skips this filter. A supplied null matches SQL NULL. */
+      public DatabaseQuery.Builder<ENTITY> equalTo(Input<? extends PROPERTY> value)
+      {
+         if (!value.isSupplied())
+         {
+            return parent;
+         }
+         return value.get() == null ? isNull() : PropertyBuilder.this.equalTo(value.get());
+      }
+
       public DatabaseQuery.Builder<ENTITY> equalTo(PROPERTY value)
       {
          return equalToIfPresent(Optional.ofNullable(value));
@@ -107,6 +118,12 @@ public class PropertyBuilder<ENTITY, PROPERTY>
       public DatabaseQuery.Builder<ENTITY> equalTo(Optional<? extends PROPERTY> value)
       {
          return equalToIfPresent(value);
+      }
+
+      /** An omitted input skips the filter. A supplied empty collection matches no rows. */
+      public DatabaseQuery.Builder<ENTITY> in(Input<? extends Collection<? extends PROPERTY>> values)
+      {
+         return values.isSupplied() ? PropertyBuilder.this.in(values.getNotNull()) : parent;
       }
 
       public DatabaseQuery.Builder<ENTITY> in(Collection<PROPERTY> values)
@@ -179,9 +196,9 @@ public class PropertyBuilder<ENTITY, PROPERTY>
    }
 
    /** An empty set matches no rows. A null element selects SQL NULL. */
-   public DatabaseQuery.Builder<ENTITY> in(Collection<PROPERTY> properties)
+   public DatabaseQuery.Builder<ENTITY> in(Collection<? extends PROPERTY> properties)
    {
-      List<PROPERTY> values = properties.stream().filter(Objects::nonNull).toList();
+      List<? extends PROPERTY> values = properties.stream().filter(Objects::nonNull).toList();
       boolean includesNull = values.size() != properties.size();
       return addRestriction((cb, root) -> {
          Path<?> path = resolvePath(root);

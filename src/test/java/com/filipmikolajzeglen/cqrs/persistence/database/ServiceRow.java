@@ -7,12 +7,22 @@ import com.filipmikolajzeglen.cqrs.core.Dispatcher;
 import com.filipmikolajzeglen.cqrs.core.Order;
 import com.filipmikolajzeglen.cqrs.core.PagedResult;
 import com.filipmikolajzeglen.cqrs.core.ResultStrategy;
+import com.filipmikolajzeglen.values.Input;
 
 public record ServiceRow(String name, Long number)
 {
    public static List<PropertyBuilder.Getter<DummyDatabaseEntity, ?>> attributes()
    {
       return List.of(DummyDatabaseEntity::getName, DummyDatabaseEntity::getNumber);
+   }
+
+   static DatabaseQuery<DummyDatabaseEntity> withInputs(Input<Long> number, Input<List<Long>> ids)
+   {
+      return DatabaseQuery.builder(DummyDatabaseEntity.class)
+            .optionally().columns(Input.of(attributes()))
+            .property(DummyDatabaseEntity::getNumber).optionally().equalTo(number)
+            .property(DummyDatabaseEntity::getId).optionally().in(ids)
+            .build();
    }
 
    static DatabaseQuery<DummyDatabaseEntity> withNullableInputs(String name, List<Long> ids)
