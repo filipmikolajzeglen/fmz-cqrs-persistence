@@ -1,6 +1,6 @@
 package com.filipmikolajzeglen.cqrs.persistence.database;
 
-import com.filipmikolajzeglen.cqrs.core.QueryHandler;
+import com.filipmikolajzeglen.cqrs.core.QueryPerformer;
 import com.filipmikolajzeglen.cqrs.core.ResultStrategy;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Tuple;
@@ -9,12 +9,12 @@ import lombok.RequiredArgsConstructor;
 
 /** Loads managed entities by default or populates a fresh, unmanaged read model for a narrow select. */
 @RequiredArgsConstructor
-public class DatabaseQueryHandler<ENTITY> implements QueryHandler<DatabaseQuery<ENTITY>, ENTITY>
+public class DatabaseQueryPerformer<ENTITY> implements QueryPerformer<DatabaseQuery<ENTITY>, ENTITY>
 {
    private final EntityManager entityManager;
 
    @Override
-   public <RESULT> RESULT handle(DatabaseQuery<ENTITY> query, ResultStrategy<ENTITY, RESULT> resultStrategy)
+   public <RESULT> RESULT perform(DatabaseQuery<ENTITY> query, ResultStrategy<ENTITY, RESULT> resultStrategy)
    {
       if (!query.getSelectedProperties().isEmpty())
       {

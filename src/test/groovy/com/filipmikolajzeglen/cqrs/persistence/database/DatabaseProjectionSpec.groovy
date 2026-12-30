@@ -31,7 +31,7 @@ class DatabaseProjectionSpec extends DBSpecification {
 
    private DispatcherRegistry getDispatcher() {
       return new DispatcherRegistry([], [
-            new DatabaseQueryHandler(entityManager), new DatabaseProjectionQueryHandler(entityManager)
+            new DatabaseQueryPerformer(entityManager), new DatabaseProjectionQueryPerformer(entityManager)
       ])
    }
 
@@ -146,7 +146,7 @@ class DatabaseProjectionSpec extends DBSpecification {
 
    def "a normal DatabaseQuery selects two fields on the original model and orders before limiting"() {
       given:
-      def ordinary = new DispatcherRegistry([], [new DatabaseQueryHandler(entityManager)])
+      def ordinary = new DispatcherRegistry([], [new DatabaseQueryPerformer(entityManager)])
       def stats = entityManagerFactory.unwrap(SessionFactory).statistics
 
       when:
@@ -318,5 +318,103 @@ class DatabaseProjectionSpec extends DBSpecification {
       dispatcher.perform(query, ResultStrategy.all().orderedByAsc('number').orderedByAsc('id'))*.id ==
             [1L, 4L, 2L, 5L, 3L]
       query.fallbackOrders*.property == ['number', 'name']
+   }
+
+   def "absent or empty optional columns leave the default managed read unchanged - #columns"() {
+      given:
+      def builder = DatabaseQuery.builder(DummyDatabaseEntity).property('id').equalTo(1L)
+
+      when:
+      def full = dispatcher.perform(builder.optionally().columns(columns).build(), ResultStrategy.single())
+
+      then:
+      entityManager.contains(full)
+      full.id == 1L && full.name == 'John' && full.number == 1000L && full.flag
+      builder.select('name').optionally().columns(columns).build().selectedProperties == ['name']
+
+      where:
+      columns << [Optional.empty(), Optional.of([])]
+   }
+
+   def "optional getters replace a previous selection and preserve column order after the caller changes the list"() {
+      given:
+      def columns = new ArrayList<>(ServiceRow.attributes())
+      def builder = DatabaseQuery.builder(DummyDatabaseEntity).select('id')
+            .optionally().columns(Optional.of(columns)).property('id').equalTo(1L)
+      columns.clear()
+      sql.clear()
+
+      when:
+      def row = dispatcher.perform(builder.build(), ResultStrategy.single())
+
+      then:
+      sql.size() == 1
+      selected(sql.first()) == 'name,number'
+      row.name == 'John' && row.number == 1000L
+      row.id == null && !entityManager.contains(row)
+   }
+
+   def "duplicate optional attributes are rejected just like explicit selections"() {
+      given:
+      def getter = ServiceRow.attributes().first()
+
+      when:
+      DatabaseQuery.builder(DummyDatabaseEntity).optionally().columns(Optional.of([getter, getter]))
+
+      then:
+      thrown(IllegalArgumentException)
+   }
+
+   def "collection select is required and optional selection affects only a single step"() {
+      given:
+      def builder = DatabaseQuery.builder(DummyDatabaseEntity)
+            .select(ServiceRow.attributes()).optionally().columns([])
+
+      expect:
+      builder.build().selectedProperties == ['name', 'number']
+      builder.select(Optional.empty()).build().selectedProperties == ['name', 'number']
+      builder.selectAll().select(Optional.of([])).build().selectedProperties.empty
+
+      when:
+      builder.select([])
+
+      then:
+      thrown(IllegalArgumentException)
+   }
+
+   def "optional comparisons apply present values and never widen an empty IN selection - #caseName"() {
+      given:
+      def nullable = ServiceRow.withNullableInputs(name, ids)
+      def wrapped = ServiceRow.withOptionalInputs(Optional.ofNullable(name), Optional.ofNullable(ids))
+      sql.clear()
+
+      when:
+      def first = dispatcher.perform(nullable, ResultStrategy.all())
+      def second = dispatcher.perform(wrapped, ResultStrategy.all())
+
+      then:
+      first.size() == expected
+      first*.number == second*.number
+      sql.collect { selected(it) } == ['name,number', 'name,number']
+
+      where:
+      caseName             | name   | ids             | expected
+      'name only'          | 'John' | null            | 4
+      'IDs only'           | null   | [1L, 2L]        | 2
+      'both fields'        | 'John' | [1L, 2L, 3L]    | 2
+      'neither field'      | null   | null            | 17
+      'empty IDs'          | null   | []              | 0
+   }
+
+   def "optional comparisons retain negation and leave later required filters intact"() {
+      given:
+      def query = DatabaseQuery.builder(DummyDatabaseEntity)
+            .property('name').not().optionally().equalTo(Optional.of('John'))
+            .property('flag').optionally().equalTo(Optional.empty())
+            .property('id').in([1L, 2L])
+            .build()
+
+      expect:
+      dispatcher.perform(query, ResultStrategy.all())*.id == [2L]
    }
 }

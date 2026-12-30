@@ -14,10 +14,10 @@ class DatabaseCommandSpec extends DBSpecification {
    def "should persist entity using DatabaseCommand.create"() {
       given:
       def entity = new DummyDatabaseEntity(name: "New", flag: true, number: 123L)
-      def handler = new DatabaseCommandHandler<DummyDatabaseEntity>(entityManager)
+      def executor = new DatabaseCommandExecutor<DummyDatabaseEntity>(entityManager)
 
       when:
-      def result = handler.handle(DatabaseCommand.create(entity))
+      def result = executor.execute(DatabaseCommand.create(entity))
       entityManager.flush()
       entityManager.clear()
       def persisted = entityManager.find(DummyDatabaseEntity, result.id)
@@ -31,7 +31,7 @@ class DatabaseCommandSpec extends DBSpecification {
 
    def "should update entity using DatabaseCommand.update"() {
       given:
-      def handler = new DatabaseCommandHandler<DummyDatabaseEntity>(entityManager)
+      def executor = new DatabaseCommandExecutor<DummyDatabaseEntity>(entityManager)
       def entity = entityManager
             .createQuery("SELECT e FROM DummyDatabaseEntity e WHERE name = 'To modify'", DummyDatabaseEntity)
             .singleResult
@@ -49,7 +49,7 @@ class DatabaseCommandSpec extends DBSpecification {
       entity.flag = false
       entity.number = 2000L
 
-      def updated = handler.handle(DatabaseCommand.update(entity))
+      def updated = executor.execute(DatabaseCommand.update(entity))
       entityManager.flush()
       entityManager.clear()
       def found = entityManager.find(DummyDatabaseEntity, updated.id)
@@ -64,14 +64,14 @@ class DatabaseCommandSpec extends DBSpecification {
 
    def "should remove entity using DatabaseCommand.remove"() {
       given:
-      def handler = new DatabaseCommandHandler<DummyDatabaseEntity>(entityManager)
+      def executor = new DatabaseCommandExecutor<DummyDatabaseEntity>(entityManager)
       def entity = entityManager
             .createQuery("SELECT e FROM DummyDatabaseEntity e WHERE name = 'To remove'", DummyDatabaseEntity)
             .singleResult
       assert entity != null
 
       when:
-      handler.handle(DatabaseCommand.remove(entity))
+      executor.execute(DatabaseCommand.remove(entity))
       entityManager.flush()
       entityManager.clear()
 
@@ -82,11 +82,11 @@ class DatabaseCommandSpec extends DBSpecification {
    def "should flush using DatabaseCommand.flush"() {
       given:
       def entity = new DummyDatabaseEntity(name: "FlushTest", flag: false, number: 99L)
-      def handler = new DatabaseCommandHandler<DummyDatabaseEntity>(entityManager)
-      handler.handle(DatabaseCommand.create(entity))
+      def executor = new DatabaseCommandExecutor<DummyDatabaseEntity>(entityManager)
+      executor.execute(DatabaseCommand.create(entity))
 
       when:
-      handler.handle(DatabaseCommand.flush())
+      executor.execute(DatabaseCommand.flush())
       entityManager.clear()
       def persisted = entityManager.find(DummyDatabaseEntity, entity.id)
 

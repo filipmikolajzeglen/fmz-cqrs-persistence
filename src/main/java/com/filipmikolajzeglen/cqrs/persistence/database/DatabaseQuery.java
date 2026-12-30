@@ -2,9 +2,11 @@ package com.filipmikolajzeglen.cqrs.persistence.database;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.BiFunction;
 
 import com.filipmikolajzeglen.cqrs.core.Order;
@@ -94,6 +96,17 @@ public class DatabaseQuery<ENTITY> extends Query<ENTITY> implements Constraining
       return new Builder<>(entityType);
    }
 
+   @FunctionalInterface
+   public interface OptionalSelection<ENTITY>
+   {
+      Builder<ENTITY> columns(Optional<? extends Collection<? extends PropertyBuilder.Getter<ENTITY, ?>>> columns);
+
+      default Builder<ENTITY> columns(Collection<? extends PropertyBuilder.Getter<ENTITY, ?>> columns)
+      {
+         return columns(Optional.ofNullable(columns));
+      }
+   }
+
    /**
     * Builder for {@link DatabaseQuery}.
     *
@@ -152,7 +165,26 @@ public class DatabaseQuery<ENTITY> extends Query<ENTITY> implements Constraining
       @SafeVarargs
       public final Builder<ENTITY> select(PropertyBuilder.Getter<ENTITY, ?>... getters)
       {
-         return select(Arrays.stream(getters).map(PropertyBuilder::propertyNameFrom).toArray(String[]::new));
+         return select(Arrays.asList(getters));
+      }
+
+      /** A required selection must contain at least one distinct getter. */
+      public Builder<ENTITY> select(Collection<? extends PropertyBuilder.Getter<ENTITY, ?>> columns)
+      {
+         selectedProperties = validateProperties(columns.stream().map(PropertyBuilder::propertyNameFrom).toList());
+         return this;
+      }
+
+      /** An absent or empty optional selection leaves the current selection unchanged. */
+      public Builder<ENTITY> select(Optional<? extends Collection<? extends PropertyBuilder.Getter<ENTITY, ?>>> columns)
+      {
+         return columns.isEmpty() || columns.get().isEmpty() ? this : select(columns.get());
+      }
+
+      /** Only the following column selection is optional. */
+      public OptionalSelection<ENTITY> optionally()
+      {
+         return this::select;
       }
 
       /** Replace the current selection. Explicitly empty selections are invalid. */

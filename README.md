@@ -1,12 +1,12 @@
 # FMZ CQRS Persistence
 
 This module provides generic persistence support for the FMZ CQRS framework using JPA/Hibernate.  
-It contains abstractions and implementations for command and query handlers, as well as builder utilities for constructing type-safe queries and batch operations.
+It contains abstractions and implementations for command executors and query performers, as well as builder utilities for constructing type-safe queries and batch operations.
 
 ## Features
 
 - Generic `DatabaseCommand` and `DatabaseQuery` abstractions
-- Command and query handlers for JPA (`DatabaseCommandHandler`, `DatabaseQueryHandler`)
+- Command executors and query performers for JPA (`DatabaseCommandExecutor`, `DatabaseQueryPerformer`)
 - Type-safe property and restriction builders
 - Batch update support via `DatabaseSuperCommand`
 - No dependency on Spring or Micronaut (integration is provided in separate modules)
@@ -56,16 +56,18 @@ Without this, Maven or Gradle will not be able to download dependencies from the
 
 ## Usage
 
-Add this module as a dependency to your project.  
-To use with Spring, add a dependency on `fmz-cqrs-spring` and register the handlers as beans.  
-To use with Micronaut, add a dependency on `fmz-cqrs-micronaut` and register the handlers as beans.
+Add this module as a dependency to your project. The framework adapters register the database components automatically.
+
+- With `fmz-cqrs-spring`, enable `@EnableCqrs` and supply an `EntityManager` or an `EntityManagerFactory`.
+- With `fmz-cqrs-micronaut`, supply an `EntityManager` bean.
+- For manual registration, use the executors and performers shown below.
 
 ### Example: Creating and Executing a Command
 
 ```java
 // Create a new entity and persist it
 EntityManager entityManager = ...; // obtain from your context
-DatabaseCommandHandler<MyEntity> handler = new DatabaseCommandHandler<>(entityManager);
+DatabaseCommandExecutor<MyEntity> executor = new DatabaseCommandExecutor<>(entityManager);
 
 MyEntity entity = new MyEntity();
 entity.setName("John");
@@ -73,20 +75,20 @@ entity.setActive(true);
 
 // Persist the entity
 DatabaseCommand<MyEntity> createCommand = DatabaseCommand.create(entity);
-handler.handle(createCommand);
+executor.execute(createCommand);
 
 // Update the entity
 entity.setActive(false);
 DatabaseCommand<MyEntity> updateCommand = DatabaseCommand.update(entity);
-handler.handle(updateCommand);
+executor.execute(updateCommand);
 
 // Remove the entity
 DatabaseCommand<MyEntity> removeCommand = DatabaseCommand.remove(entity);
-handler.handle(removeCommand);
+executor.execute(removeCommand);
 
 // Flush the persistence context
 DatabaseCommand<MyEntity> flushCommand = DatabaseCommand.flush();
-handler.handle(flushCommand);
+executor.execute(flushCommand);
 ```
 
 ### Example: Building and Executing a Query
@@ -98,19 +100,19 @@ DatabaseQuery<MyEntity> query = DatabaseQuery.<MyEntity>builder(MyEntity.class)
     .property(MyEntity::isActive).equalTo(true)
     .build();
 
-DatabaseQueryHandler<MyEntity> handler = new DatabaseQueryHandler<>(entityManager);
+DatabaseQueryPerformer<MyEntity> performer = new DatabaseQueryPerformer<>(entityManager);
 
 // Get all results
-List<MyEntity> results = handler.handle(query, ResultStrategy.all());
+List<MyEntity> results = performer.perform(query, ResultStrategy.all());
 
 // Get only the first result
-Optional<MyEntity> first = handler.handle(query, ResultStrategy.first());
+Optional<MyEntity> first = performer.perform(query, ResultStrategy.first());
 
 // Check if any entity matches the query
-boolean exists = handler.handle(query, ResultStrategy.exist());
+boolean exists = performer.perform(query, ResultStrategy.exist());
 
 // Count matching entities
-long count = handler.handle(query, ResultStrategy.count());
+long count = performer.perform(query, ResultStrategy.count());
 ```
 
 ## Select only the columns you need
@@ -143,17 +145,21 @@ List<Service> rows = dispatcher.perform(ServiceQuery.of(true), ResultStrategy.al
 ```
 
 With `select`, the SQL result contains only `label` and `minutes`. The database can still filter on
-`active` and use the identifier for stable ordering. `DatabaseQueryHandler` creates a fresh unmanaged
+`active` and use the identifier for stable ordering. `DatabaseQueryPerformer` creates a fresh unmanaged
 `Service` for each row, even when the persistence context already contains the same ID. Other fields
 retain their constructor or Java defaults. **Use these objects only for reading.** Never persist, merge
 or update them. For an API response, expose a DTO so unset fields cannot leak as nulls or misleading zeroes.
 
 - Omit `select` or call `selectAll()` to request normal entities. A second `select` replaces the first.
+- Use `.select(getters)` for a required, nonempty collection of getter references.
+- Use `.optionally().columns(columns)` for a nullable collection or an `Optional` containing a collection.
+  A missing value or empty collection keeps the current selection unchanged. A fresh builder loads the full
+  entity. `.select(columns)` also accepts an `Optional` with the same behavior.
 - Pass getter references or mapped attribute names. Use direct JPA basic attributes and a no-argument
   constructor. Field access and property access with a setter are supported. Relationships, embedded
   paths, unknown names, duplicates and explicitly empty selections are rejected.
 - Express client ordering on the strategy. A query may declare secondary keys with
-  `.orderBy(Service::getLabel, Order.Direction.ASC)` or its alias `withFallbackOrderBy`. The handler appends missing
+  `.orderBy(Service::getLabel, Order.Direction.ASC)` or its alias `withFallbackOrderBy`. The performer appends missing
   fallback keys after the requested ordering, then any remaining identifier attributes. A repeated
   key keeps its first direction. SQL applies the complete ordering before limiting rows.
 - `paged` fetches one page and a count. `sliced` fetches one extra row to compute `hasNext`.
@@ -164,8 +170,8 @@ Use a public query DTO and a `QueryAssembler` from
 The assembler turns the DTO request into `ServiceQuery.of(request.isActive())`. Its result assembler
 maps selected rows to DTOs. The caller still uses `dispatcher.perform(query, strategy)`.
 
-The optional `.into(RecordType.class)` and `.asTuple()` terminals use `DatabaseProjectionQueryHandler`
-for direct constructor and tuple queries. A regular `.select(...).build()` only needs `DatabaseQueryHandler`.
+The optional `.into(RecordType.class)` and `.asTuple()` terminals use `DatabaseProjectionQueryPerformer`
+for direct constructor and tuple queries. A regular `.select(...).build()` only needs `DatabaseQueryPerformer`.
 
 [DatabaseProjectionSpec](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/database/DatabaseProjectionSpec.groovy)
 checks the SQL select list, statement count and JPA persistence context on PostgreSQL.
@@ -194,20 +200,21 @@ superCommand.execute(entityManager);
   To deliberately update an entire table use `DatabaseSuperCommand.update(MyEntity.class).set("active", false).allRows()`.
 - Include required ownership restrictions independently of optional search fields. A custom predicate can still
   match every row. The library cannot infer authorization or tenant boundaries.
-- Execute bulk commands through the registered `DatabaseSuperCommandHandler` inside a write transaction.
+- Execute bulk commands through the registered `DatabaseSuperCommandExecutor` inside a write transaction.
   Criteria updates bypass managed instances and per-entity version checks. Flush pending changes first and
   clear or refresh affected instances before re-reading them in the same persistence context.
 - `in(List.of())` and `inIfPresent(Optional.of(List.of()))` match zero rows. An empty `Optional` skips the filter.
   A `null` element inside a collection includes SQL NULL. Use `isNull()` for scalar SQL NULL.
-- Replace `optionally().equalTo(value)` with `equalToIfPresent(Optional.ofNullable(value))` and
-  `optionally().in(values)` with `inIfPresent(Optional.ofNullable(values))`. Built queries snapshot their restriction lists and IN collections. Keep values captured
-  by custom predicates immutable.
+- Use `.property(...).optionally().equalTo(value)` or `.property(...).optionally().in(values)` for nullable
+  arguments or `Optional` values. Present arguments apply the comparison, including `false` and empty IN lists.
+  The optional step applies only to the next comparison and preserves any preceding `not()` or `then(...)`.
+- Built queries snapshot their restriction lists and IN collections. Keep values captured by custom predicates immutable.
 
 ```java
 DatabaseQuery<MyEntity> scoped = DatabaseQuery.builder(MyEntity.class)
     .property(MyEntity::getOwnerId).equalTo(ownerId)
     .property(MyEntity::getId).in(allowedIds)
-    .property(MyEntity::getName).equalToIfPresent(Optional.ofNullable(name))
+    .property(MyEntity::getName).optionally().equalTo(name)
     .build();
 
 int changed = dispatcher.execute(DatabaseSuperCommand.update(MyEntity.class)
@@ -218,7 +225,7 @@ int changed = dispatcher.execute(DatabaseSuperCommand.update(MyEntity.class)
 
 Some result strategy types support sorting of results. These implement the `OrderedResultStrategy` interface, which allows you to specify the order of returned elements by one or more properties.
 
-The handler appends mapped identifier attributes in ascending order to break ties unless explicitly ordered.
+The performer appends mapped identifier attributes in ascending order to break ties unless explicitly ordered.
 Map public sort keys to allowed entity attributes before dispatch. `paged(page, size)` loads one page and counts
 matches separately. `totalElements` is a `long`. An unrepresentable `int` page count fails explicitly.
 `sliced(offset, limit)` reads one extra row to determine `hasNext` without counting.
@@ -239,13 +246,13 @@ To specify sorting, use the `orderedByAsc(property)` or `orderedByDesc(property)
 
 ```java
 // Sort ascending by the "name" field
-List<MyEntity> entities = handler.handle(
+List<MyEntity> entities = performer.perform(
     query,
     ResultStrategy.<MyEntity>all().orderedByAsc("name")
 );
 
 // Sort descending by "createdAt", then ascending by "name"
-PagedResult<MyEntity> page = handler.handle(
+PagedResult<MyEntity> page = performer.perform(
     query,
     ResultStrategy.<MyEntity>paged(0, 10)
         .orderedByDesc("createdAt")

@@ -17,7 +17,7 @@ class DatabaseQuerySpec extends DBSpecification {
    def 'should fetch entities using #testCase propertyAccessor and methods: equalTo(), in(), isNotNull()'(
          String testCase, DatabaseQuery query) {
       when:
-      def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager).handle(query, ResultStrategy.all())
+      def result = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager).perform(query, ResultStrategy.all())
 
       then:
       result.size() == 3
@@ -61,7 +61,7 @@ class DatabaseQuerySpec extends DBSpecification {
             .property(DummyDatabaseEntity::getId).in([1L, 2L, 3L, 5L, 6L, 7L, 9L])
             .property(DummyDatabaseEntity::getNumber).isNull()
             .build()
-      def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager).handle(query, ResultStrategy.all())
+      def result = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager).perform(query, ResultStrategy.all())
 
       then:
       result.size() == 2
@@ -86,8 +86,8 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when:
-      def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.all())
+      def result = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.all())
 
       then:
       result.any { it.name == null } || result.any { it.name == 'John' }
@@ -101,7 +101,7 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when:
-      def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager).handle(query, ResultStrategy.single())
+      def result = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager).perform(query, ResultStrategy.single())
 
       then:
       with(result) {
@@ -120,7 +120,7 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when:
-      def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager).handle(query, ResultStrategy.optional())
+      def result = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager).perform(query, ResultStrategy.optional())
 
       then:
       with(result.get()) {
@@ -139,8 +139,8 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when:
-      def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.paged(page, size, totalCount))
+      def result = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.paged(page, size, totalCount))
 
       then:
       with(result) {
@@ -171,8 +171,8 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when:
-      def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.sliced(offset, limit))
+      def result = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.sliced(offset, limit))
 
       then:
       with(result) {
@@ -200,15 +200,15 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when:
-      def exists = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.exist())
+      def exists = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.exist())
 
       then:
       exists == true
 
       when: 'no matching entity'
-      def notExists = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(DatabaseQuery.builder(DummyDatabaseEntity)
+      def notExists = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(DatabaseQuery.builder(DummyDatabaseEntity)
                   .property(DummyDatabaseEntity::getName).equalTo('NotExistingName')
                   .build(), ResultStrategy.exist())
 
@@ -223,15 +223,15 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when:
-      def count = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.count())
+      def count = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.count())
 
       then:
       count == 4L
 
       when: 'no matching entity'
-      def zeroCount = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(DatabaseQuery.builder(DummyDatabaseEntity)
+      def zeroCount = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(DatabaseQuery.builder(DummyDatabaseEntity)
                   .property(DummyDatabaseEntity::getName).equalTo('NotExistingName')
                   .build(), ResultStrategy.count())
 
@@ -246,16 +246,16 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when:
-      def first = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.first())
+      def first = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.first())
 
       then:
       first.isPresent()
       first.get().name == 'John'
 
       when: 'no matching entity'
-      def none = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(DatabaseQuery.builder(DummyDatabaseEntity)
+      def none = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(DatabaseQuery.builder(DummyDatabaseEntity)
                   .property(DummyDatabaseEntity::getName).equalTo('NotExistingName')
                   .build(), ResultStrategy.first())
 
@@ -293,8 +293,8 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when:
-      def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.all())
+      def result = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.all())
 
       then: "No restriction is added, so all entities are returned"
       result.size() == 17
@@ -308,8 +308,8 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when:
-      def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.all())
+      def result = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.all())
 
       then:
       result*.id == [1L, 3L, 5L]
@@ -323,8 +323,8 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when:
-      def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.all())
+      def result = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.all())
 
       then:
       result*.id.sort() == [1L, 3L, 5L]
@@ -338,8 +338,8 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when:
-      def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.all())
+      def result = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.all())
 
       then: "No restriction is added, so all entities are returned"
       result.size() == 17
@@ -352,8 +352,8 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when:
-      def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.all())
+      def result = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.all())
 
       then:
       result.empty
@@ -366,8 +366,8 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when:
-      def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.all())
+      def result = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.all())
 
       then: "No restriction is added, so all entities are returned"
       result.size() == 17
@@ -380,8 +380,8 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when:
-      def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.all())
+      def result = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.all())
 
       then:
       result.empty
@@ -395,15 +395,15 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when: "sort ascending"
-      def ascResult = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.<DummyDatabaseEntity>all().orderedByAsc("number"))
+      def ascResult = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.<DummyDatabaseEntity>all().orderedByAsc("number"))
 
       then:
       ascResult*.id == [1L, 5L, 3L] // 1000, 2000, 2500
 
       when: "sort descending"
-      def descResult = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.<DummyDatabaseEntity>all().orderedByDesc("number"))
+      def descResult = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.<DummyDatabaseEntity>all().orderedByDesc("number"))
 
       then:
       descResult*.id == [3L, 5L, 1L] // 2500, 2000, 1000
@@ -417,15 +417,15 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when: "paged, ascending"
-      def pagedAsc = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.<DummyDatabaseEntity>paged(0, 2, 3).orderedByAsc("number"))
+      def pagedAsc = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.<DummyDatabaseEntity>paged(0, 2, 3).orderedByAsc("number"))
 
       then:
       pagedAsc.content*.id == [1L, 5L] // 1000, 2000
 
       when: "paged, descending"
-      def pagedDesc = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.<DummyDatabaseEntity>paged(0, 2, 3).orderedByDesc("number"))
+      def pagedDesc = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.<DummyDatabaseEntity>paged(0, 2, 3).orderedByDesc("number"))
 
       then:
       pagedDesc.content*.id == [3L, 5L] // 2500, 2000
@@ -439,16 +439,16 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when: "first ascending"
-      def firstAsc = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.<DummyDatabaseEntity>first().orderedByAsc("number"))
+      def firstAsc = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.<DummyDatabaseEntity>first().orderedByAsc("number"))
 
       then:
       firstAsc.isPresent()
       firstAsc.get().id == 1L // 1000
 
       when: "first descending"
-      def firstDesc = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.<DummyDatabaseEntity>first().orderedByDesc("number"))
+      def firstDesc = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.<DummyDatabaseEntity>first().orderedByDesc("number"))
 
       then:
       firstDesc.isPresent()
@@ -463,15 +463,15 @@ class DatabaseQuerySpec extends DBSpecification {
             .build()
 
       when: "sliced ascending"
-      def slicedAsc = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.<DummyDatabaseEntity>sliced(0, 2).orderedByAsc("number"))
+      def slicedAsc = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.<DummyDatabaseEntity>sliced(0, 2).orderedByAsc("number"))
 
       then:
       slicedAsc.content*.id == [1L, 5L] // 1000, 2000
 
       when: "sliced descending"
-      def slicedDesc = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, ResultStrategy.<DummyDatabaseEntity>sliced(0, 2).orderedByDesc("number"))
+      def slicedDesc = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.<DummyDatabaseEntity>sliced(0, 2).orderedByDesc("number"))
 
       then:
       slicedDesc.content*.id == [3L, 5L] // 2500, 2000
@@ -504,8 +504,8 @@ class DatabaseQuerySpec extends DBSpecification {
             .then(DummyDatabaseEntity::getId)
             .equalTo(dummy1.id)
             .build()
-      def result = new DatabaseQueryHandler<NestedSuperEntity>(entityManager)
-            .handle(query, ResultStrategy.all())
+      def result = new DatabaseQueryPerformer<NestedSuperEntity>(entityManager)
+            .perform(query, ResultStrategy.all())
 
       then:
       result.size() == 1
@@ -519,35 +519,35 @@ class DatabaseQuerySpec extends DBSpecification {
             .then(DummyDatabaseEntity::getId)
             .in([dummy1.id, dummy2.id])
             .build()
-      def result2 = new DatabaseQueryHandler<NestedSuperEntity>(entityManager)
-            .handle(query2, ResultStrategy.all())
+      def result2 = new DatabaseQueryPerformer<NestedSuperEntity>(entityManager)
+            .perform(query2, ResultStrategy.all())
 
       then:
       result2.size() == 2
       result2*.id.sort() == [nested1.id, nested2.id].sort()
 
-      when: "Query by nested property using then() and equalToIfPresent()"
+      when: "An absent optional comparison keeps the nested path unrestricted"
       def query3 = DatabaseQuery.builder(NestedSuperEntity)
             .property(NestedSuperEntity::getSuperEntity)
             .then(SuperEntity::getDummyDatabaseEntity)
             .then(DummyDatabaseEntity::getId)
-            .equalToIfPresent(Optional.empty())
+            .optionally().equalTo(Optional.empty())
             .build()
-      def result3 = new DatabaseQueryHandler<NestedSuperEntity>(entityManager)
-            .handle(query3, ResultStrategy.all())
+      def result3 = new DatabaseQueryPerformer<NestedSuperEntity>(entityManager)
+            .perform(query3, ResultStrategy.all())
 
       then:
       result3.size() == 2
 
-      when: "Query by nested property using then() and equalTo with Optional"
+      when: "A present optional comparison targets the nested path"
       def query4 = DatabaseQuery.builder(NestedSuperEntity)
             .property(NestedSuperEntity::getSuperEntity)
             .then(SuperEntity::getDummyDatabaseEntity)
             .then(DummyDatabaseEntity::getId)
-            .equalTo(Optional.of(dummy2.id))
+            .optionally().equalTo(Optional.of(dummy2.id))
             .build()
-      def result4 = new DatabaseQueryHandler<NestedSuperEntity>(entityManager)
-            .handle(query4, ResultStrategy.all())
+      def result4 = new DatabaseQueryPerformer<NestedSuperEntity>(entityManager)
+            .perform(query4, ResultStrategy.all())
 
       then:
       result4.size() == 1
@@ -582,8 +582,8 @@ class DatabaseQuerySpec extends DBSpecification {
             .then(DummyDatabaseEntity::getId)
             .equalTo(dummy1.id)
             .build()
-      def result = new DatabaseQueryHandler<NestedSuperEntity>(entityManager)
-            .handle(query, ResultStrategy.all())
+      def result = new DatabaseQueryPerformer<NestedSuperEntity>(entityManager)
+            .perform(query, ResultStrategy.all())
 
       then:
       result.size() == 1
@@ -618,8 +618,8 @@ class DatabaseQuerySpec extends DBSpecification {
             .then(DummyDatabaseEntity::getId)
             .in([dummy1.id, dummy2.id])
             .build()
-      def result = new DatabaseQueryHandler<NestedSuperEntity>(entityManager)
-            .handle(query, ResultStrategy.all())
+      def result = new DatabaseQueryPerformer<NestedSuperEntity>(entityManager)
+            .perform(query, ResultStrategy.all())
 
       then:
       result.size() == 2
@@ -653,8 +653,8 @@ class DatabaseQuerySpec extends DBSpecification {
             .then("id")
             .equalTo(dummy1.id)
             .build()
-      def result = new DatabaseQueryHandler<NestedSuperEntity>(entityManager)
-            .handle(query, ResultStrategy.all())
+      def result = new DatabaseQueryPerformer<NestedSuperEntity>(entityManager)
+            .perform(query, ResultStrategy.all())
 
       then:
       result.size() == 1
@@ -689,8 +689,8 @@ class DatabaseQuerySpec extends DBSpecification {
             .then("id")
             .in([dummy1.id, dummy2.id])
             .build()
-      def result = new DatabaseQueryHandler<NestedSuperEntity>(entityManager)
-            .handle(query, ResultStrategy.all())
+      def result = new DatabaseQueryPerformer<NestedSuperEntity>(entityManager)
+            .perform(query, ResultStrategy.all())
 
       then:
       result.size() == 2
@@ -705,8 +705,8 @@ class DatabaseQuerySpec extends DBSpecification {
       def pagination = new CustomResultStrategy(2, 2)
 
       when:
-      def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, pagination)
+      def result = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, pagination)
 
       then:
       result == null
@@ -765,8 +765,8 @@ class DatabaseQuerySpec extends DBSpecification {
       def strategy = new ThrowsOnOffsetLimitStrategy()
 
       when:
-      def result = new DatabaseQueryHandler<DummyDatabaseEntity>(entityManager)
-            .handle(query, strategy)
+      def result = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, strategy)
 
       then:
       result == ["called"]
@@ -817,11 +817,11 @@ class DatabaseQuerySpec extends DBSpecification {
       def query = builder.build()
       ids.clear()
       builder.property('id').equalTo(1L)
-      def handler = new DatabaseQueryHandler(entityManager)
+      def performer = new DatabaseQueryPerformer(entityManager)
 
       expect:
-      handler.handle(query, ResultStrategy.all())*.id == [1L, 3L]
-      handler.handle(builder.build(), ResultStrategy.all())*.id == [1L]
+      performer.perform(query, ResultStrategy.all())*.id == [1L, 3L]
+      performer.perform(builder.build(), ResultStrategy.all())*.id == [1L]
 
       when:
       query.restrictions.clear()
@@ -835,7 +835,7 @@ class DatabaseQuerySpec extends DBSpecification {
       def query = DatabaseQuery.builder(DummyDatabaseEntity).property('number').in(values).build()
 
       expect:
-      new DatabaseQueryHandler(entityManager).handle(query, ResultStrategy.all())*.id == ids
+      new DatabaseQueryPerformer(entityManager).perform(query, ResultStrategy.all())*.id == ids
 
       where:
       values               | ids
@@ -848,10 +848,10 @@ class DatabaseQuerySpec extends DBSpecification {
    def "page tied sort keys consistently even with a wrong caller total"() {
       given:
       def query = DatabaseQuery.builder(DummyDatabaseEntity).property('name').equalTo('John').build()
-      def handler = new DatabaseQueryHandler(entityManager)
+      def performer = new DatabaseQueryPerformer(entityManager)
 
       expect:
-      def page = handler.handle(query, ResultStrategy.paged(1, 2, 0).orderedByAsc('name'))
+      def page = performer.perform(query, ResultStrategy.paged(1, 2, 0).orderedByAsc('name'))
       page.content*.id == [5L, 6L]
       page.totalElements == 4L
       page.totalPages == 2
@@ -859,7 +859,7 @@ class DatabaseQuerySpec extends DBSpecification {
 
    def "retain duplicate detection for limited strategies"() {
       when:
-      new DatabaseQueryHandler(entityManager).handle(DatabaseQuery.builder(DummyDatabaseEntity).build(), strategy)
+      new DatabaseQueryPerformer(entityManager).perform(DatabaseQuery.builder(DummyDatabaseEntity).build(), strategy)
 
       then:
       thrown(IllegalStateException)

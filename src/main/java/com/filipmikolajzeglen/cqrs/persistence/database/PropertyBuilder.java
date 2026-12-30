@@ -89,6 +89,37 @@ public class PropertyBuilder<ENTITY, PROPERTY>
       return new PropertyBuilder<>(parent, accessorStrategy, negationStrategy.negate(), pathStepStrategies);
    }
 
+   /** Make just the next comparison optional, preserving the current path and negation. */
+   public OptionalProperty optionally()
+   {
+      return new OptionalProperty();
+   }
+
+   public final class OptionalProperty
+   {
+      private OptionalProperty() {}
+
+      public DatabaseQuery.Builder<ENTITY> equalTo(PROPERTY value)
+      {
+         return equalToIfPresent(Optional.ofNullable(value));
+      }
+
+      public DatabaseQuery.Builder<ENTITY> equalTo(Optional<? extends PROPERTY> value)
+      {
+         return equalToIfPresent(value);
+      }
+
+      public DatabaseQuery.Builder<ENTITY> in(Collection<PROPERTY> values)
+      {
+         return inIfPresent(Optional.ofNullable(values));
+      }
+
+      public DatabaseQuery.Builder<ENTITY> in(Optional<? extends Collection<PROPERTY>> values)
+      {
+         return inIfPresent(values);
+      }
+   }
+
    /**
     * Adds an equality restriction for the property.
     *
@@ -116,7 +147,7 @@ public class PropertyBuilder<ENTITY, PROPERTY>
    }
 
    /** An empty Optional omits the filter. */
-   public DatabaseQuery.Builder<ENTITY> equalToIfPresent(Optional<PROPERTY> value)
+   public DatabaseQuery.Builder<ENTITY> equalToIfPresent(Optional<? extends PROPERTY> value)
    {
       return value.isEmpty() ? parent : equalTo(value.get());
    }

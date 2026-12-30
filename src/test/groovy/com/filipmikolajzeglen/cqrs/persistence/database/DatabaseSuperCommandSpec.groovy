@@ -126,6 +126,7 @@ class DatabaseSuperCommandSpec extends DBSpecification {
       'no predicates'    | DatabaseQuery.builder(DummyDatabaseEntity).build()
       'null predicate'   | DatabaseQuery.builder(DummyDatabaseEntity).withRestriction({ cb, root -> null }).build()
       'absent value'     | DatabaseQuery.builder(DummyDatabaseEntity).property('id').equalTo(Optional.empty()).build()
+      'optional value'   | DatabaseQuery.builder(DummyDatabaseEntity).property('id').optionally().equalTo(Optional.empty()).build()
       'different entity' | DatabaseQuery.builder(SuperEntity).property('id').equalTo(1L).build()
    }
 
@@ -143,7 +144,7 @@ class DatabaseSuperCommandSpec extends DBSpecification {
 
    def "dispatch bulk writes with all scope restrictions preserved"() {
       given:
-      def dispatcher = new DispatcherRegistry([new DatabaseSuperCommandHandler(entityManager)], [])
+      def dispatcher = new DispatcherRegistry([new DatabaseSuperCommandExecutor(entityManager)], [])
       def query = DatabaseQuery.builder(DummyDatabaseEntity)
             .property('flag').equalToIfPresent(Optional.of(true))
             .property('id').inIfPresent(Optional.of([1L, 2L]))
