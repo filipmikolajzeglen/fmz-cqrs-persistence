@@ -154,6 +154,89 @@ WHERE id = ? AND failed_at IS NOT NULL AND sent_at IS NULL AND lease_token IS NU
 
 Wysłane rekordy pozostają w bazie. Ustal okres przechowywania rekordów z ustawionym `sent_at`. Zobacz [OutboxSpec](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/outbox/OutboxSpec.groovy) i [przykład aplikacji](https://github.com/filipmikolajzeglen/fmz-cqrs-example).
 
+## Transactional Inbox
+
+Po stronie odbiorcy wykonaj [inbox.sql](src/main/resources/fmz/inbox.sql). Klucz główny `(subscriber_id, message_id)` powinien być jedynym ograniczeniem unikalności. Użyj PostgreSQL (testy na wersji 16) lub H2 2.3 w trybie PostgreSQL (`;MODE=PostgreSQL`). Executor wykonuje `INSERT ... ON CONFLICT DO NOTHING`. Inne dialekty wymagają odpowiednika tej atomowej operacji.
+
+W najprostszym przypadku wystarczą stały UUID od nadawcy i lokalna komenda. Tu treścią wiadomości jest liczbowy identyfikator. Możesz przekazać gotową komendę lub fabrykę, by pominąć dekodowanie duplikatów.
+
+```java
+import com.filipmikolajzeglen.cqrs.persistence.inbox.*;
+
+var command = ProcessInboxMessageCommand.of("creation-log", message.id(),
+      () -> new LogCreationCommand(Long.parseLong(message.payload())));
+InboxResult result = dispatcher.execute(command);
+```
+
+- `PROCESSED` oznacza, że udało się dodać wpis, a dispatcher wykonał lokalną komendę. Zapis odbioru, zmiany biznesowe i ewentualne wpisy Outbox muszą korzystać z jednej transakcji JPA i tego samego źródła danych. Pozwól, by wyjątek przerwał transakcję.
+- `DUPLICATE` pomija fabrykę i komendę. W PostgreSQL z izolacją read committed konkurencyjny zapis czeka na zakończenie pierwszej transakcji. Po jej wycofaniu drugi odbiorca może przetworzyć wiadomość. Błędy transakcji obsłuż przez ponowienie odbioru.
+- Oba wyniki potwierdź brokerowi **dopiero po zatwierdzeniu całej transakcji**. Gdy istnieje transakcja zewnętrzna, powrót z zagnieżdżonego `execute` jest zbyt wczesny. Operacje zewnętrzne wymagają Outboxa lub własnego klucza idempotencji.
+- Zachowaj ten sam identyfikator odbiorcy (1–200 znaków) we wszystkich replikach i po restarcie. Różni odbiorcy mogą obsłużyć ten sam UUID. Każda nowa wiadomość wymaga nowego UUID, również pomiędzy tematami. Przechowuj wpisy przez cały okres możliwych ponowień i odtwarzania historii. Usunięcie wpisu umożliwia ponowne przetworzenie.
+
+Zobacz [testy współbieżności w PostgreSQL](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/inbox/InboxSpec.groovy).
+
+### Typowane zdarzenia
+
+Zdefiniuj kontrakt, zleć publikację w komendzie, zarejestruj subskrypcję jako bean i przekaż odebraną wiadomość do dispatchera odbiorcy. Komendę `LogCreationCommand` dostarcza aplikacja.
+
+```java
+import com.filipmikolajzeglen.cqrs.core.event.*;
+import com.filipmikolajzeglen.cqrs.persistence.event.EventReceiveCommand;
+
+@EventTopic("example.created.v1")
+public record ExampleEntityCreatedEvent(long id) implements Event {}
+```
+
+```java
+UUID messageId = context.execute(EventPublishCommand.of(new ExampleEntityCreatedEvent(id)));
+
+var subscription = EventSubscription.of("creation-log", ExampleEntityCreatedEvent.class,
+      event -> new LogCreationCommand(event.id()));
+
+var result = dispatcher.execute(EventReceiveCommand.of("creation-log", message));
+```
+
+`EventPublishCommand` serializuje zdarzenie i zapisuje je w istniejącym Outboksie. `EventReceiveCommand` wyszukuje odbiorcę i temat, po czym przekazuje do Inboxa fabrykę uruchamianą po udanym zapisie. Klasa do dekodowania pochodzi z lokalnej subskrypcji. Podwójna rejestracja tego samego powiązania kończy się błędem. Nieznana subskrypcja, błędna treść lub wyjątek komendy nie pozwalają potwierdzić odbioru. W warstwie transportu ustal zasady ponowień i odkładania wiadomości, których nie da się przetworzyć.
+
+Spring i Micronaut rejestrują executory z JPA i [EventCodec](src/main/java/com/filipmikolajzeglen/cqrs/persistence/event/EventCodec.java). W czystej Javie zarejestruj `EnqueueMessageCommandExecutor`, `ProcessInboxMessageCommandExecutor`, `EventPublishCommandExecutor` i `EventReceiveCommandExecutor` w jednym dispatcherze. Przekaż kodek i subskrypcje, a wykonanie obejmij transakcją.
+
+### Kafka
+
+Adapter Kafki jest opcjonalny. Dodaj klienta do aplikacji i zarejestruj nadawcę jako bean `OutboxSender`. Aplikacja zarządza cyklem życia producenta i konsumenta. Użyj serializacji i deserializacji typu String. Tak może wyglądać obsługa jednej partii w synchronicznej pętli konsumenta bez transakcji zewnętrznej.
+
+```xml
+<dependency>
+  <groupId>org.apache.kafka</groupId>
+  <artifactId>kafka-clients</artifactId>
+  <version>4.1.2</version>
+</dependency>
+```
+
+```java
+import java.time.Duration;
+
+import com.filipmikolajzeglen.cqrs.persistence.kafka.*;
+import com.filipmikolajzeglen.cqrs.persistence.outbox.OutboxSender;
+
+OutboxSender sender = new KafkaOutboxSender(producer);
+```
+
+```java
+var records = consumer.poll(Duration.ofSeconds(1));
+for (var record : records) {
+   dispatcher.execute(KafkaInbox.receive("creation-log", record));
+}
+if (!records.isEmpty()) {
+   consumer.commitSync();
+}
+```
+
+- Ustaw `acks=all`. Nadawca czeka na wynik wysyłki. Dobierz limity czasu blokowania i dostarczenia tak, aby mieściły się w czasie rezerwacji wpisu Outbox. Domyślny klucz to UUID. Drugi konstruktor przyjmuje funkcję wyboru klucza partycjonowania. Nagłówek `fmz-message-id` zawsze przenosi UUID w UTF-8, niezależnie od klucza i offsetu.
+- Wyłącz automatyczne zatwierdzanie (`enable.auto.commit=false`). Po błędzie przerwij pętlę i wznów od zatwierdzonych offsetów albo przed kolejnym odczytem jawnie cofnij pozycję konsumenta. Nie zatwierdzaj pozycji za błędnym rekordem. Po awarii między zatwierdzeniem bazy i offsetu można bezpiecznie powtórzyć partię.
+- Dla zwykłych wiadomości `KafkaInbox.message(record)` zwraca kopertę. Brak, błędna wartość lub powtórzenie nagłówka ID powoduje błąd przed uruchomieniem komendy. [KafkaDeliverySpec](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/kafka/KafkaDeliverySpec.groovy) uruchamia Kafkę 4.1.2 i PostgreSQL w Dockerze i sprawdza jeden efekt biznesowy dla dwóch offsetów.
+
+Zobacz API [producenta](https://kafka.apache.org/41/javadoc/org/apache/kafka/clients/producer/KafkaProducer.html) i [konsumenta](https://kafka.apache.org/41/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html).
+
 ## Filtry i argumenty opcjonalne
 
 Przekazuj `com.filipmikolajzeglen.values.Input` przez DTO. `Choice` rozstrzygaj w miejscu, które zna regułę domyślną. Krok opcjonalny dotyczy tylko następnego porównania, z zachowaniem wcześniejszego `not()` i `then(...)`. Przyjmuje również argumenty dopuszczające `null` oraz `Optional`.

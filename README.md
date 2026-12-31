@@ -155,6 +155,89 @@ WHERE id = ? AND failed_at IS NOT NULL AND sent_at IS NULL AND lease_token IS NU
 
 Sent rows are retained. Apply a retention policy to rows with `sent_at` set. See [OutboxSpec](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/outbox/OutboxSpec.groovy) and the [application example](https://github.com/filipmikolajzeglen/fmz-cqrs-example).
 
+## Transactional Inbox
+
+Use [inbox.sql](src/main/resources/fmz/inbox.sql) on the receiving side. Keep the primary key `(subscriber_id, message_id)` as the only unique constraint. Use PostgreSQL (tested on 16) or H2 2.3 in PostgreSQL mode (`;MODE=PostgreSQL`). The executor uses `INSERT ... ON CONFLICT DO NOTHING`. Other dialects require an equivalent atomic insert.
+
+The simplest case takes a stable producer UUID and a local command. In this example the payload is a decimal ID. Pass a command directly or supply a factory to skip decoding duplicates.
+
+```java
+import com.filipmikolajzeglen.cqrs.persistence.inbox.*;
+
+var command = ProcessInboxMessageCommand.of("creation-log", message.id(),
+      () -> new LogCreationCommand(Long.parseLong(message.payload())));
+InboxResult result = dispatcher.execute(command);
+```
+
+- `PROCESSED` means the insert won and the local command ran through the dispatcher. Use the same JPA transaction and datasource for the receipt, the handler's writes and any outgoing Outbox rows. Let failures escape the transaction.
+- `DUPLICATE` skips the factory and command. On PostgreSQL at read committed, a competing insert waits for the other transaction. If that transaction rolls back, the waiting consumer can process the message. Retry transaction errors at the delivery boundary.
+- Acknowledge either result **only after the owning transaction commits**. If an outer transaction exists, returning from a nested `execute` is too early. External effects need an Outbox or their own idempotency key.
+- Keep the same subscriber ID (1–200 characters) across replicas and restarts. Different subscribers may process the same UUID. Never reuse an ID for different messages, even across topics. Keep receipts through the entire replay and redelivery window. Removing them allows reprocessing.
+
+See [PostgreSQL concurrency tests](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/inbox/InboxSpec.groovy).
+
+### Typed events
+
+Define the contract, publish inside a command, register the subscription as a bean, then dispatch the received envelope on the consumer. `LogCreationCommand` is application code.
+
+```java
+import com.filipmikolajzeglen.cqrs.core.event.*;
+import com.filipmikolajzeglen.cqrs.persistence.event.EventReceiveCommand;
+
+@EventTopic("example.created.v1")
+public record ExampleEntityCreatedEvent(long id) implements Event {}
+```
+
+```java
+UUID messageId = context.execute(EventPublishCommand.of(new ExampleEntityCreatedEvent(id)));
+
+var subscription = EventSubscription.of("creation-log", ExampleEntityCreatedEvent.class,
+      event -> new LogCreationCommand(event.id()));
+
+var result = dispatcher.execute(EventReceiveCommand.of("creation-log", message));
+```
+
+`EventPublishCommand` serializes the payload into the existing Outbox. `EventReceiveCommand` looks up the subscriber and topic before passing a lazy command factory to the Inbox. The local subscription selects the class to decode. Duplicate routes fail at registration. An unknown route, invalid payload or command failure prevents successful acknowledgement. Resolve poison messages with a retry or dead-letter policy in the transport.
+
+Spring and Micronaut register these executors with JPA and an [EventCodec](src/main/java/com/filipmikolajzeglen/cqrs/persistence/event/EventCodec.java). In plain Java, register `EnqueueMessageCommandExecutor`, `ProcessInboxMessageCommandExecutor`, `EventPublishCommandExecutor` and `EventReceiveCommandExecutor` in the same dispatcher. Supply the codec and subscriptions and wrap execution in a transaction.
+
+### Kafka
+
+The Kafka adapter is optional. Add the client to the application, register the sender as an `OutboxSender` bean, and let the application own the producer and consumer. Use String serializers and deserializers. For a synchronous consumer loop with no outer transaction, one poll can be handled as follows.
+
+```xml
+<dependency>
+  <groupId>org.apache.kafka</groupId>
+  <artifactId>kafka-clients</artifactId>
+  <version>4.1.2</version>
+</dependency>
+```
+
+```java
+import java.time.Duration;
+
+import com.filipmikolajzeglen.cqrs.persistence.kafka.*;
+import com.filipmikolajzeglen.cqrs.persistence.outbox.OutboxSender;
+
+OutboxSender sender = new KafkaOutboxSender(producer);
+```
+
+```java
+var records = consumer.poll(Duration.ofSeconds(1));
+for (var record : records) {
+   dispatcher.execute(KafkaInbox.receive("creation-log", record));
+}
+if (!records.isEmpty()) {
+   consumer.commitSync();
+}
+```
+
+- Set `acks=all`. The sender waits for the send future. Keep the producer's blocking and delivery timeouts within the Outbox lease. The default key is the UUID. A second constructor accepts a key function for partitioning. The UTF-8 header `fmz-message-id` always carries the UUID, independently of the key and offset.
+- Disable auto-commit (`enable.auto.commit=false`). On failure stop the loop and restart from committed offsets, or explicitly seek back before polling again. Never commit past a failed record. A crash between database commit and offset commit can replay the batch safely.
+- For raw messages `KafkaInbox.message(record)` returns the envelope. Missing, invalid or multiple ID headers fail before dispatch. [KafkaDeliverySpec](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/kafka/KafkaDeliverySpec.groovy) runs Kafka 4.1.2 and PostgreSQL in Docker and verifies two offsets with one business effect.
+
+See the [producer](https://kafka.apache.org/41/javadoc/org/apache/kafka/clients/producer/KafkaProducer.html) and [consumer](https://kafka.apache.org/41/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html) APIs.
+
 ## Filters and optional arguments
 
 Pass `com.filipmikolajzeglen.values.Input` through DTOs and resolve `Choice` where the default is defined. The optional step applies to the next comparison only, preserving preceding `not()` and `then(...)`. It also accepts nullable arguments and `Optional`.
