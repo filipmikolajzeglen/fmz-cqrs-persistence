@@ -4,6 +4,7 @@ import java.util.UUID;
 
 import com.filipmikolajzeglen.cqrs.persistence.event.EventReceiveCommand;
 import com.filipmikolajzeglen.cqrs.persistence.outbox.OutboxMessage;
+import com.filipmikolajzeglen.cqrs.persistence.outbox.OutboxMetadata;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -12,6 +13,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class KafkaInbox
 {
    public static final String MESSAGE_ID = "fmz-message-id";
+   public static final String METADATA = "fmz-metadata";
 
    private KafkaInbox() {}
 
@@ -32,12 +34,34 @@ public final class KafkaInbox
       {
          throw new IllegalArgumentException("Expected one non-null " + MESSAGE_ID);
       }
+      if (value.length != 36)
+      {
+         throw new IllegalArgumentException("Invalid " + MESSAGE_ID);
+      }
       var text = new String(value, UTF_8);
-      var id = UUID.fromString(text);
+      UUID id;
+      try
+      {
+         id = UUID.fromString(text);
+      }
+      catch (IllegalArgumentException failure)
+      {
+         throw new IllegalArgumentException("Invalid " + MESSAGE_ID);
+      }
       if (!id.toString().equalsIgnoreCase(text))
       {
          throw new IllegalArgumentException("Invalid " + MESSAGE_ID);
       }
-      return new OutboxMessage(id, record.topic(), record.value());
+      var metadata = record.headers().headers(METADATA).iterator();
+      if (!metadata.hasNext())
+      {
+         return new OutboxMessage(id, record.topic(), record.value());
+      }
+      byte[] bytes = metadata.next().value();
+      if (metadata.hasNext())
+      {
+         throw new IllegalArgumentException("Duplicate " + METADATA);
+      }
+      return new OutboxMessage(id, record.topic(), record.value(), OutboxMetadata.fromHeader(bytes));
    }
 }

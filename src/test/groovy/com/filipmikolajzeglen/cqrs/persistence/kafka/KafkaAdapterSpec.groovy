@@ -43,4 +43,50 @@ class KafkaAdapterSpec extends Specification {
       where:
       values << [[], [null], ['bad'], ['1-1-1-1-1'], [UUID.randomUUID().toString(), UUID.randomUUID().toString()]]
    }
+
+   private static ConsumerRecord recordWithId() {
+      def record = new ConsumerRecord('topic', 0, 0L, 'key', 'body')
+      record.headers().add(KafkaInbox.MESSAGE_ID, UUID.randomUUID().toString().getBytes('UTF-8'))
+      record
+   }
+
+   def 'sender and consumer agree on one optional metadata header without touching the event body'() {
+      given:
+      def producer = Mock(Producer)
+      def sender = new KafkaOutboxSender(producer)
+      def message = new OutboxMessage(UUID.randomUUID(), 'topic', 'body', metadata)
+
+      when:
+      sender.send(message)
+
+      then:
+      1 * producer.send(_ as ProducerRecord) >> { ProducerRecord record ->
+         assert record.headers().headers(KafkaInbox.METADATA).toList().size() == (metadata.isEmpty() ? 0 : 1)
+         def consumed = new ConsumerRecord(record.topic(), 0, 1L, record.key(), record.value())
+         consumed.headers().add('unrelated', null)
+         record.headers().each { consumed.headers().add(it) }
+         assert KafkaInbox.message(consumed) == message
+         CompletableFuture.completedFuture(null)
+      }
+
+      where:
+      metadata << [[:], [label: 'Łódź 🟢', count: '5']]
+   }
+
+   def 'bad or ambiguous metadata is rejected before the dispatcher receives a command'() {
+      given:
+      def record = recordWithId()
+      headers.each { record.headers().add(KafkaInbox.METADATA, it as byte[]) }
+
+      when:
+      KafkaInbox.receive('audit', record)
+
+      then:
+      thrown(IllegalArgumentException)
+
+      where:
+      headers << [[null], [new byte[0]], ['{}'.bytes, '{}'.bytes], ['{"x":true}'.bytes],
+                  ['{"key":"a","key":"b"}'.bytes], [('{"key":"'.bytes.toList() + [0xc3, 0x28] + '"}'.bytes.toList()) as byte[]],
+                  [('{"key":"' + 'ą' * 2044 + '"}').getBytes('UTF-8')]]
+   }
 }

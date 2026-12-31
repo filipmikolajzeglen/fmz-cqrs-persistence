@@ -150,7 +150,7 @@ var id = dispatcher.withContext(execution)
 - Zarówno `EnqueueMessageCommand`, jak i `EventPublishCommand` zapamiętują wartości z chwili dodania wiadomości do kolejki. Jeden `INSERT` zapisuje identyfikator, temat, treść i wybrane metadane. Brakujące klucze są pomijane. Pusty zestaw daje SQL `NULL`. Koperta przekazana przy tworzeniu komendy musi mieć puste metadane.
 - Nazwy kluczy muszą być unikalne i pasować do `[A-Za-z][A-Za-z0-9._-]{0,63}`. Obsługiwane typy to `String`, `UUID`, `Boolean`, `Integer` i `Long`. Wartości zapisujemy jako tekst w płaskim obiekcie JSON, np. `{"correlationId":"ca42ad99-cf22-45d2-9920-a2a8da093352"}`. Limit całego obiektu po zakodowaniu wynosi 4096 bajtów UTF-8. Błędna deklaracja kluczy przerywa konfigurację. Konflikt typów lub przekroczenie limitu powoduje błąd przed zapisem.
 - `OutboxSender` otrzymuje tę samą niezmienną mapę `message.metadata()` przy każdej próbie, również po restarcie. Odczytuj ją z koperty. Proces wysyłający nie ustawia jej jako kontekstu wątku. Błędny JSON w bazie podlega regułom ponowień i nie blokuje następnego rekordu. Do deduplikacji używaj `message.id()`. Wiele wiadomości może mieć tę samą korelację.
-- Wbudowany nadawca Kafki nadal dodaje tylko nagłówek identyfikatora wiadomości. Inbox nie odtwarza automatycznie kontekstu wykonania. Własny nadawca może odczytać mapę bezpośrednio.
+- `KafkaOutboxSender` przekazuje zapisane metadane w opcjonalnym nagłówku `fmz-metadata`. Własny transport powinien zachować kopertę. [InboxContext](#kontekst-odebranej-wiadomości) określa, które wartości trafią do kontekstu odbiorcy.
 
 Zobacz [OutboxSpec](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/outbox/OutboxSpec.groovy) i [OutboxMetadataSpec](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/outbox/OutboxMetadataSpec.groovy).
 
@@ -191,7 +191,7 @@ W najprostszym przypadku wystarczą stały UUID od nadawcy i lokalna komenda. Tu
 ```java
 import com.filipmikolajzeglen.cqrs.persistence.inbox.*;
 
-var command = ProcessInboxMessageCommand.of("creation-log", message.id(),
+var command = ProcessInboxMessageCommand.of("creation-log", message,
       () -> new LogCreationCommand(Long.parseLong(message.payload())));
 InboxResult result = dispatcher.execute(command);
 ```
@@ -202,6 +202,40 @@ InboxResult result = dispatcher.execute(command);
 - Zachowaj ten sam identyfikator odbiorcy (1–200 znaków) we wszystkich replikach i po restarcie. Różni odbiorcy mogą obsłużyć ten sam UUID. Każda nowa wiadomość wymaga nowego UUID, również pomiędzy tematami. Przechowuj wpisy przez cały okres możliwych ponowień i odtwarzania historii. Usunięcie wpisu umożliwia ponowne przetworzenie.
 
 Zobacz [testy współbieżności w PostgreSQL](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/inbox/InboxSpec.groovy).
+
+### Kontekst odebranej wiadomości
+
+Odbiorca określa własne reguły [InboxContext](src/main/java/com/filipmikolajzeglen/cqrs/persistence/inbox/InboxContext.java). W Springu i Micronaucie zarejestruj bean. W czystej Javie przekaż tę samą konfigurację obu executorom odbioru i zarejestruj je w dispatcherze. `ContextKey` pochodzi z Core, a `InboxContext` i `OutboxContext` z pakietów `inbox` i `outbox` w Persistence.
+
+```java
+static final ContextKey<UUID> CORRELATION_ID = ContextKey.forAfterCommit("correlationId", UUID.class);
+```
+
+```java
+var incoming = InboxContext.of(CORRELATION_ID, InboxContext.CAUSATION_ID);
+var outgoing = OutboxContext.of(CORRELATION_ID).withCausationId();
+
+var receive = new EventReceiveCommandExecutor(codec, subscriptions, incoming);
+var process = new ProcessInboxMessageCommandExecutor(entityManager, incoming);
+var enqueue = new EnqueueMessageCommandExecutor(entityManager, outgoing);
+```
+
+Każda komenda `EventReceiveCommand` i `ProcessInboxMessageCommand` otrzymuje własny kontekst przed pierwszym interceptorem. Dotyczy to również wiadomości bez metadanych. Wariant z samym UUID pomija atrybuty aplikacji. Aby je zachować, przekaż całą kopertę `OutboxMessage`. W kodzie odbiorcy `contexts` oznacza wstrzyknięty `ExecutionContextProvider`.
+
+```java
+var execution = contexts.current();
+UUID messageId = execution.require(InboxContext.MESSAGE_ID);
+String subscriber = execution.require(InboxContext.SUBSCRIBER_ID);
+Optional<UUID> correlation = execution.find(CORRELATION_ID);
+Optional<UUID> cause = execution.find(InboxContext.CAUSATION_ID);
+```
+
+- UUID wiadomości pochodzi z koperty, a identyfikator odbiorcy z lokalnej konfiguracji. Metadane nie mogą ich nadpisać. Domyślna lista importu jest pusta. Brakujące i niewybrane klucze pozostają nieobecne. Metadane nadawcy nie potwierdzają tożsamości ani uprawnień.
+- Odbiorca obsługuje `String`, UUID w kanonicznym zapisie małymi literami, `true` lub `false` oraz kanoniczny zapis dziesiętny w zakresie `Integer` lub `Long`. Nieprawidłowa wartość wybranego klucza powoduje błąd przed zapisem w Inboxie. Nadawca i odbiorca niezależnie ustalają zasady `afterCommit`.
+- Zakres obejmuje wybór subskrypcji, zapis odbioru, leniwe dekodowanie, fabrykę subskrybenta, komendy i zagnieżdżone zapytania. Duplikat pomija dekodowanie treści i wywołanie fabryki. Po sukcesie, duplikacie i wyjątku wraca poprzedni kontekst. Kolejna dostawa na tym samym wątku zaczyna od własnych danych.
+- Dla łańcucha A → B → C włącz import i eksport `CORRELATION_ID`. Z `withCausationId()` wiadomość B wskazuje UUID wiadomości A, a C wskazuje UUID wiadomości B. Pierwsza publikacja poza odbiorem nie ma wyliczonej przyczyny. Przy wyliczaniu nie wybieraj `causationId` do kopiowania. Kluczem deduplikacji pozostają identyfikatory odbiorcy i wiadomości.
+
+Zobacz [InboxContextSpec](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/inbox/InboxContextSpec.groovy).
 
 ### Typowane zdarzenia
 
@@ -229,6 +263,8 @@ var result = dispatcher.execute(EventReceiveCommand.of("creation-log", message))
 Spring i Micronaut rejestrują executory z JPA i [EventCodec](src/main/java/com/filipmikolajzeglen/cqrs/persistence/event/EventCodec.java). W czystej Javie zarejestruj `EnqueueMessageCommandExecutor`, `ProcessInboxMessageCommandExecutor`, `EventPublishCommandExecutor` i `EventReceiveCommandExecutor` w jednym dispatcherze. Przekaż kodek i subskrypcje, a wykonanie obejmij transakcją.
 
 ### Kafka
+
+`fmz-message-id` jest wymagany. Opcjonalny `fmz-metadata` występuje raz dla niepustej mapy. Zawiera płaski obiekt JSON z unikalnymi polami tekstowymi o łącznym rozmiarze do 4096 bajtów UTF-8. Adapter odrzuca powtórzone nagłówki FMZ, wartości `null`, błędny UTF-8, niepoprawne nazwy i błędny JSON przed wywołaniem dispatchera. Starsze rekordy bez tego nagłówka nadal działają. Przed aktualizacją nadawcy sprawdź reguły eksportu, bo do Kafki trafią także metadane wiadomości już oczekujących w Outboxie.
 
 Adapter Kafki jest opcjonalny. Dodaj klienta do aplikacji i zarejestruj nadawcę jako bean `OutboxSender`. Aplikacja zarządza cyklem życia producenta i konsumenta. Użyj serializacji i deserializacji typu String. Tak może wyglądać obsługa jednej partii w synchronicznej pętli konsumenta bez transakcji zewnętrznej.
 

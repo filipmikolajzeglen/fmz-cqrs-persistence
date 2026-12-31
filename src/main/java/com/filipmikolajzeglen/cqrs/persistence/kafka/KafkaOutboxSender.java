@@ -4,6 +4,7 @@ import java.util.Objects;
 import java.util.function.Function;
 
 import com.filipmikolajzeglen.cqrs.persistence.outbox.OutboxMessage;
+import com.filipmikolajzeglen.cqrs.persistence.outbox.OutboxMetadata;
 import com.filipmikolajzeglen.cqrs.persistence.outbox.OutboxSender;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerRecord;
@@ -32,6 +33,11 @@ public final class KafkaOutboxSender implements OutboxSender
    {
       var record = new ProducerRecord<>(message.topic(), key.apply(message), message.payload());
       record.headers().add(KafkaInbox.MESSAGE_ID, message.id().toString().getBytes(UTF_8));
+      byte[] metadata = OutboxMetadata.toHeader(message.metadata());
+      if (metadata != null)
+      {
+         record.headers().add(KafkaInbox.METADATA, metadata);
+      }
       try
       {
          producer.send(record).get();

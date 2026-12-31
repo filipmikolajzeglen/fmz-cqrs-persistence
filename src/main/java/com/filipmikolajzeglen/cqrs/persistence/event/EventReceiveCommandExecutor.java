@@ -9,21 +9,31 @@ import java.util.Objects;
 
 import com.filipmikolajzeglen.cqrs.core.AutonomousCommandContext;
 import com.filipmikolajzeglen.cqrs.core.Command;
-import com.filipmikolajzeglen.cqrs.core.DelegatingCommandExecutor;
+import com.filipmikolajzeglen.cqrs.core.ExecutionContext;
+import com.filipmikolajzeglen.cqrs.core.ScopedCommandExecutor;
 import com.filipmikolajzeglen.cqrs.core.event.Event;
 import com.filipmikolajzeglen.cqrs.core.event.EventSubscription;
+import com.filipmikolajzeglen.cqrs.persistence.inbox.InboxContext;
 import com.filipmikolajzeglen.cqrs.persistence.inbox.InboxResult;
 import com.filipmikolajzeglen.cqrs.persistence.inbox.ProcessInboxMessageCommand;
 
-public final class EventReceiveCommandExecutor implements DelegatingCommandExecutor<EventReceiveCommand, InboxResult>
+public final class EventReceiveCommandExecutor implements ScopedCommandExecutor<EventReceiveCommand, InboxResult>
 {
    private record Route(String subscriberId, String topic) {}
 
    private final EventCodec codec;
    private final Map<Route, EventSubscription<?>> subscriptions = new HashMap<>();
+   private final InboxContext inboxContext;
 
    public EventReceiveCommandExecutor(EventCodec codec, Collection<EventSubscription<?>> subscriptions)
    {
+      this(codec, subscriptions, InboxContext.of());
+   }
+
+   public EventReceiveCommandExecutor(EventCodec codec, Collection<EventSubscription<?>> subscriptions,
+         InboxContext inboxContext)
+   {
+      this.inboxContext = Objects.requireNonNull(inboxContext, "inboxContext");
       this.codec = Objects.requireNonNull(codec, "codec");
       for (var subscription : subscriptions)
       {
@@ -36,6 +46,12 @@ public final class EventReceiveCommandExecutor implements DelegatingCommandExecu
    }
 
    @Override
+   public ExecutionContext executionContext(EventReceiveCommand command)
+   {
+      return inboxContext.restore(command.getSubscriberId(), command.getMessage());
+   }
+
+   @Override
    public InboxResult execute(AutonomousCommandContext context, EventReceiveCommand command)
    {
       var message = command.getMessage();
@@ -45,7 +61,7 @@ public final class EventReceiveCommandExecutor implements DelegatingCommandExecu
       {
          throw new IllegalArgumentException("No event subscription for " + route);
       }
-      return context.execute(ProcessInboxMessageCommand.of(route.subscriberId(), message.id(),
+      return context.execute(ProcessInboxMessageCommand.of(route.subscriberId(), message,
             () -> createCommand(subscription, message.payload())));
    }
 

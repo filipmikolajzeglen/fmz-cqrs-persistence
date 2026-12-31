@@ -3,25 +3,71 @@ package com.filipmikolajzeglen.cqrs.persistence.outbox;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonToken;
+import com.filipmikolajzeglen.cqrs.core.ContextKey;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Flat JSON strings only. Never invoke the application's event mapper or deserialize Java types. */
-final class OutboxMetadata
+public final class OutboxMetadata
 {
+   private static final Set<Class<?>> TYPES = Set.of(String.class, UUID.class, Boolean.class, Integer.class, Long.class);
    private static final JsonFactory JSON = new JsonFactory();
    private static final Pattern NAME = Pattern.compile("[A-Za-z][A-Za-z0-9._-]{0,63}");
    private static final int MAX_BYTES = 4096;
 
    private OutboxMetadata() {}
 
-   static void checkName(String name)
+   /** A single set of names and scalar types is used for both export and import. */
+   public static List<ContextKey<?>> keys(ContextKey<?>... keys)
+   {
+      List<ContextKey<?>> selected = List.of(keys);
+      var names = new HashSet<String>();
+      for (var key : selected)
+      {
+         checkName(key.name());
+         if (!names.add(key.name()) || !TYPES.contains(key.type()))
+         {
+            throw new IllegalArgumentException("Duplicate or unsupported message context key " + key.name());
+         }
+      }
+      return selected;
+   }
+
+   public static byte[] toHeader(Map<String, String> values)
+   {
+      String json = encode(values);
+      return json == null ? null : json.getBytes(UTF_8);
+   }
+
+   public static Map<String, String> fromHeader(byte[] bytes)
+   {
+      if (bytes == null || bytes.length > MAX_BYTES)
+      {
+         throw invalid();
+      }
+      try
+      {
+         return decode(UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString());
+      }
+      catch (CharacterCodingException failure)
+      {
+         throw invalid();
+      }
+   }
+
+   private static void checkName(String name)
    {
       if (!NAME.matcher(name).matches())
       {

@@ -17,6 +17,8 @@ public record OutboxMessage(UUID id, String topic, String payload, Map<String, S
       Objects.requireNonNull(id, "id");
       Objects.requireNonNull(payload, "payload");
       metadata = Map.copyOf(metadata);
+      // Local transports must enforce the same limits as persisted rows and Kafka headers.
+      OutboxMetadata.encode(metadata);
       if (topic == null || topic.isBlank() || topic.length() > 200)
       {
          throw new IllegalArgumentException("Expected a non-blank outbox topic of at most 200 characters");
