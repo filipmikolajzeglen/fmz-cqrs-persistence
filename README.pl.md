@@ -97,6 +97,18 @@ boolean exists = performer.perform(query, ResultStrategy.exist());
 long count = performer.perform(query, ResultStrategy.count());
 ```
 
+## Kontrola transakcji JPA przy starcie
+
+Jeśli aplikacja zapisuje dane przez integrację JPA ze Springiem lub Micronautem, włącz kontrolę przy starcie w `application.properties`.
+
+```properties
+fmz.cqrs.jpa.require-transactions=true
+```
+
+`JpaTransactionCheck` wywołuje raz zarządzany przez kontener interceptor transakcyjny komend. Wewnątrz transakcji sprawdza `EntityManager.isJoinedToTransaction()`. Próba nie wykonuje komendy biznesowej ani nie modyfikuje danych. Start aplikacji kończy się błędem, gdy brakuje interceptora, framework nie może wybrać menedżera transakcji lub kontekst JPA nie dołącza do transakcji.
+
+Kontrola jest domyślnie wyłączona i wymaga integracji JPA w FMZ. Sam `DispatcherRegistry` jej nie uruchamia. Niezależnie od tego ustawienia próba uruchomienia `DatabaseCommand` lub `DatabaseSuperCommand` z zapytania przez dispatcher powoduje `CommandInQueryException`.
+
 ## Filtry i argumenty opcjonalne
 
 Przekazuj `com.filipmikolajzeglen.values.Input` przez DTO. `Choice` rozstrzygaj w miejscu, które zna regułę domyślną. Krok opcjonalny dotyczy tylko następnego porównania, z zachowaniem wcześniejszego `not()` i `then(...)`. Przyjmuje również argumenty dopuszczające `null` oraz `Optional`.

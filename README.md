@@ -98,6 +98,18 @@ boolean exists = performer.perform(query, ResultStrategy.exist());
 long count = performer.perform(query, ResultStrategy.count());
 ```
 
+## Check JPA transactions at startup
+
+For applications writing through the Spring or Micronaut JPA integration, enable the startup check in `application.properties`.
+
+```properties
+fmz.cqrs.jpa.require-transactions=true
+```
+
+`JpaTransactionCheck` invokes the managed command transaction interceptor once and checks `EntityManager.isJoinedToTransaction()` inside the transaction. The probe issues no business command or data modification. Startup fails if the interceptor is missing, the framework cannot select a transaction manager or the JPA context does not join that transaction.
+
+The check is off by default and requires the FMZ JPA integration. A standalone `DispatcherRegistry` does not run it. Independently of this setting, dispatching a `DatabaseCommand` or `DatabaseSuperCommand` from a query raises `CommandInQueryException`.
+
 ## Filters and optional arguments
 
 Pass `com.filipmikolajzeglen.values.Input` through DTOs and resolve `Choice` where the default is defined. The optional step applies to the next comparison only, preserving preceding `not()` and `then(...)`. It also accepts nullable arguments and `Optional`.
