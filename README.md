@@ -139,6 +139,19 @@ var query = DatabaseQuery.builder(MyEntity.class)
 
 A missing restriction alone never authorizes a bulk update. See [query tests](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/database/DatabaseProjectionSpec.groovy).
 
+## Domain values in one column
+
+Declare a concrete `com.filipmikolajzeglen.values.jpa.ValueConverter<Minutes, Integer>` with a no-argument constructor calling `super(Minutes::value, Minutes::new)`. Annotate the converter with `@Converter` and the field with `@Convert(converter = MinutesConverter.class)`. The JPA provider handles conversion when binding the parameter and reading the column.
+
+```java
+var query = DatabaseQuery.builder(ExampleEntity.class)
+      .select(ExampleEntity::getMinutes)
+      .property(ExampleEntity::getMinutes).equalTo(new Minutes(15))
+      .build();
+```
+
+Use the Java attribute type in the predicate. The partial result still exposes `Minutes`. Unselected properties remain unset, so never save that instance. For a generated `Long` ID with a public `ExampleEntityId` wrapper, unwrap the ID at the query boundary. The example project tests parameter binding, projection, counting and invalid stored data against PostgreSQL.
+
 ## Select only the columns you need
 
 ```java
