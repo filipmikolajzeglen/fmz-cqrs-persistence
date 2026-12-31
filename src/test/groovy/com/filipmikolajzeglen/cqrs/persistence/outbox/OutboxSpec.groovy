@@ -1,5 +1,8 @@
 package com.filipmikolajzeglen.cqrs.persistence.outbox
 
+import com.filipmikolajzeglen.cqrs.core.ContextKey
+import com.filipmikolajzeglen.cqrs.core.DispatcherRegistry
+import com.filipmikolajzeglen.cqrs.core.ExecutionContext
 import com.filipmikolajzeglen.cqrs.persistence.DBSpecification
 
 import java.util.concurrent.CountDownLatch
@@ -25,7 +28,7 @@ class OutboxSpec extends DBSpecification {
    }
 
    private UUID enqueue(EnqueueMessageCommand request) {
-      new EnqueueMessageCommandExecutor(entityManager).execute(request)
+      new DispatcherRegistry([new EnqueueMessageCommandExecutor(entityManager)], []).execute(request)
    }
 
    private OutboxWorker worker(Closure send) {
@@ -194,5 +197,111 @@ class OutboxSpec extends DBSpecification {
       !store.failed(stale, new IOException(), settings)
       store.sent(owner)
       store.claim(60000) == null
+   }
+
+   def 'raw messages capture their own scope when enqueued and keep it through a failed delivery'() {
+      given:
+      def key = ContextKey.of('requestId', UUID)
+      def parent = UUID.randomUUID()
+      def child = UUID.randomUUID()
+      def scope = ExecutionContext.empty().with(key, parent)
+            .with(ContextKey.forAfterCommit('session', String), 'local only')
+      def dispatcher = new DispatcherRegistry([new EnqueueMessageCommandExecutor(entityManager, OutboxContext.of(key))], [])
+      def first = worker { delivered << it; throw new IOException('lost acknowledgement') }
+      def retry = worker { delivered << it }
+
+      when:
+      def id = dispatcher.withContext(scope.with(key, child)).execute(command)
+      def second = dispatcher.withContext(scope).execute(EnqueueMessageCommand.of('topic', 'next'))
+      entityTransaction.commit()
+      dispatcher.contexts().runWith(scope) { assert first.dispatchPending() == 2 }
+      first.close()
+      expire()
+
+      then:
+      retry.dispatchPending() == 2
+      delivered.findAll { it.id() == id }*.metadata() == [[requestId: child.toString()]] * 2
+      delivered.findAll { it.id() == second }*.metadata() == [[requestId: parent.toString()]] * 2
+      delivered.findAll { it.id() == id }*.payload() == [command.message.payload()] * 2
+      command.message.metadata().isEmpty()
+      dispatcher.executionContext().find(key).empty
+
+      cleanup:
+      first?.close()
+      retry?.close()
+   }
+
+   def 'rollback removes scoped records and invalid metadata cannot leave a partial message'() {
+      given:
+      def key = ContextKey.of('origin', String)
+      def dispatcher = new DispatcherRegistry([new EnqueueMessageCommandExecutor(entityManager, OutboxContext.of(key))], [])
+      def relay = worker { delivered << it }
+      dispatcher.withContext(ExecutionContext.empty().with(key, 'valid')).execute(command)
+      entityTransaction.rollback()
+      entityTransaction.begin()
+
+      when:
+      dispatcher.withContext(ExecutionContext.empty().with(key, 'ą' * 3000)).execute(command)
+
+      then:
+      thrown(IllegalArgumentException)
+      entityManager.createNativeQuery('select count(*) from fmz_outbox').singleResult == 0
+      relay.dispatchPending() == 0
+
+      cleanup:
+      relay?.close()
+   }
+
+   def 'a malformed row follows retry limits without blocking a legacy message'() {
+      given:
+      def relay = worker { delivered << it }
+      def legacy = UUID.randomUUID()
+      entityManager.createNativeQuery("insert into fmz_outbox (id, topic, payload) values (?1, 'old', 'v1')")
+            .setParameter(1, legacy.toString()).executeUpdate()
+      entityManager.createNativeQuery("""insert into fmz_outbox (id, topic, payload, metadata_json, available_at)
+            values (?1, 'bad', 'v2', 'invalid', current_timestamp - interval '1' second)""")
+            .setParameter(1, UUID.randomUUID().toString()).executeUpdate()
+      entityTransaction.commit()
+
+      when:
+      def initial = relay.dispatchPending()
+      expire()
+
+      then:
+      initial == 2
+      relay.dispatchPending() == 1
+      relay.dispatchPending() == 0
+      delivered == [new OutboxMessage(legacy, 'old', 'v1')]
+      entityManager.createNativeQuery("""select attempts, last_error_type from fmz_outbox
+            where failed_at is not null and lease_token is null""").singleResult.toList() ==
+            [2, 'java.lang.IllegalArgumentException']
+
+      cleanup:
+      relay?.close()
+   }
+
+   def 'the migration preserves a pending row and can be applied twice'() {
+      given:
+      def sql = getClass().getResource('/fmz/outbox-add-metadata.sql').text
+      def connection = java.sql.DriverManager.getConnection(container.jdbcUrl, container.username, container.password)
+      def statement = connection.createStatement()
+      statement.execute('create temporary table fmz_outbox (id varchar(36) primary key, payload text not null)')
+      statement.execute("insert into fmz_outbox (id, payload) values ('old', 'original')")
+
+      when:
+      statement.execute(sql)
+      statement.execute(sql)
+      def rows = statement.executeQuery('select id, payload, metadata_json from fmz_outbox')
+
+      then:
+      rows.next()
+      rows.getString(1) == 'old'
+      rows.getString(2) == 'original'
+      rows.getString(3) == null
+      !rows.next()
+
+      cleanup:
+      statement?.close()
+      connection?.close()
    }
 }

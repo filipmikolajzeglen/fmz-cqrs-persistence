@@ -10,7 +10,14 @@ import jakarta.persistence.EntityManagerFactory;
 /** Each operation uses a short, independent resource-local transaction. */
 final class OutboxStore
 {
-   record Claim(OutboxMessage message, int attempt, String token) {}
+   record Claim(String id, String topic, String payload, String metadataJson, int attempt, String token)
+   {
+      // Decode after committing the lease. Malformed rows follow the usual retry and failure policy.
+      OutboxMessage message()
+      {
+         return new OutboxMessage(UUID.fromString(id), topic, payload, OutboxMetadata.decode(metadataJson));
+      }
+   }
 
    private final EntityManagerFactory factory;
 
@@ -22,7 +29,7 @@ final class OutboxStore
    void verifySchema()
    {
       inTransaction(em -> em.createNativeQuery("""
-            select id, topic, payload, created_at, available_at, attempts, lease_token,
+            select id, topic, payload, metadata_json, created_at, available_at, attempts, lease_token,
                    last_error_type, sent_at, failed_at from fmz_outbox where 1 = 0
             """).getResultList());
    }
@@ -31,7 +38,7 @@ final class OutboxStore
    {
       return inTransaction(em -> {
          var rows = em.createNativeQuery("""
-               select id, topic, payload, attempts from fmz_outbox
+               select id, topic, payload, metadata_json, attempts from fmz_outbox
                where sent_at is null and failed_at is null and available_at <= current_timestamp
                order by available_at, id limit 1 for update skip locked
                """).getResultList();
@@ -40,14 +47,14 @@ final class OutboxStore
             return null;
          }
          Object[] row = (Object[]) rows.get(0);
-         var message = new OutboxMessage(UUID.fromString((String) row[0]), (String) row[1], (String) row[2]);
          String token = UUID.randomUUID().toString();
          em.createNativeQuery("""
                update fmz_outbox set attempts = attempts + 1, lease_token = ?1,
                    available_at = current_timestamp + cast(?2 as bigint) * interval '0.001' second
                where id = ?3
                """).setParameter(1, token).setParameter(2, leaseMs).setParameter(3, row[0]).executeUpdate();
-         return new Claim(message, ((Number) row[3]).intValue() + 1, token);
+         return new Claim((String) row[0], (String) row[1], (String) row[2], (String) row[3],
+               ((Number) row[4]).intValue() + 1, token);
       });
    }
 
@@ -57,7 +64,7 @@ final class OutboxStore
       return inTransaction(em -> em.createNativeQuery("""
             update fmz_outbox set sent_at = current_timestamp, lease_token = null, last_error_type = null
             where id = ?1 and lease_token = ?2
-            """).setParameter(1, claim.message.id().toString()).setParameter(2, claim.token).executeUpdate() == 1);
+            """).setParameter(1, claim.id()).setParameter(2, claim.token).executeUpdate() == 1);
    }
 
    boolean failed(Claim claim, Exception error, OutboxSettings settings)
@@ -71,7 +78,7 @@ final class OutboxStore
             where id = ?4 and lease_token = ?5
             """).setParameter(1, type.substring(0, Math.min(type.length(), 512)))
             .setParameter(2, settings.retryDelay(claim.attempt)).setParameter(3, exhausted ? 1 : 0)
-            .setParameter(4, claim.message.id().toString()).setParameter(5, claim.token).executeUpdate() == 1);
+            .setParameter(4, claim.id()).setParameter(5, claim.token).executeUpdate() == 1);
    }
 
    private <T> T inTransaction(Function<EntityManager, T> operation)

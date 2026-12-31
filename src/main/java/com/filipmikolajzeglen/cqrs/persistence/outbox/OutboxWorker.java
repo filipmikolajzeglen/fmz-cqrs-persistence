@@ -88,7 +88,7 @@ public final class OutboxWorker implements AutoCloseable
          if (store.failed(claim, failure, settings))
          {
             LOG.log(Logger.Level.WARNING, "Outbox message {0}, attempt {1} failed ({2})",
-                  claim.message().id(), claim.attempt(), failure.getClass().getName());
+                  claim.id(), claim.attempt(), failure.getClass().getName());
          }
          return;
       }
@@ -96,7 +96,7 @@ public final class OutboxWorker implements AutoCloseable
       // An acknowledgement failure is not a transport failure. Recovery uses the same message ID.
       if (!store.sent(claim))
       {
-         LOG.log(Logger.Level.WARNING, "Outbox lease lost for message {0}", claim.message().id());
+         LOG.log(Logger.Level.WARNING, "Outbox lease lost for message {0}", claim.id());
       }
    }
 

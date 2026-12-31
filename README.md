@@ -127,6 +127,34 @@ var messageId = context.execute(EnqueueMessageCommand.of(
 
 Spring and Micronaut register `EnqueueMessageCommandExecutor` with their FMZ JPA module. Enqueue before returning from the business command. Enqueuing in `afterCommit` would leave a gap between the two commits. An assembler failure, rollback or failed commit discards both writes. The returned UUID identifies the message, not a delivery confirmation. For a caller-assigned ID use `new EnqueueMessageCommand(new OutboxMessage(id, topic, payload))`. A duplicate primary key fails the insert.
 
+### Durable execution metadata
+
+**Upgrading an existing table** requires [outbox-add-metadata.sql](src/main/resources/fmz/outbox-add-metadata.sql) before starting the new producers or workers. The migration adds the nullable `metadata_json` text column and can run twice. Existing rows and messages from older producers have `NULL`, which reads as an empty map. Fresh installs use the updated [outbox.sql](src/main/resources/fmz/outbox.sql). Upgrade workers before enabling export so older senders cannot discard the new fields.
+
+Configure one [OutboxContext](src/main/java/com/filipmikolajzeglen/cqrs/persistence/outbox/OutboxContext.java) bean on the producer in Spring or Micronaut. No bean means no export. This policy applies to every topic on that producer. An `afterCommit` key needs explicit selection here too. Use only technical data intended for all those destinations. Keep sessions, tokens and permissions local and business facts in the event contract.
+
+In plain Java, register the executor with the dispatcher. The example uses an existing JPA transaction, a UUID `requestId` and a serialized `payload`. The executor now obtains the current scope through `DelegatingCommandExecutor`, so call it through the dispatcher.
+
+```java
+static final ContextKey<UUID> CORRELATION_ID = ContextKey.of("correlationId", UUID.class);
+```
+
+```java
+var policy = OutboxContext.of(CORRELATION_ID);
+var executor = new EnqueueMessageCommandExecutor(entityManager, policy);
+var dispatcher = new DispatcherRegistry(List.of(executor), List.of());
+var execution = ExecutionContext.empty().with(CORRELATION_ID, requestId);
+var id = dispatcher.withContext(execution)
+      .execute(EnqueueMessageCommand.of("example-entity.created.v1", payload));
+```
+
+- Both `EnqueueMessageCommand` and `EventPublishCommand` take a snapshot at enqueue time. The same SQL insert writes the ID, topic, payload and selected values. Missing keys are omitted. An empty selection produces SQL `NULL`. A caller-supplied envelope for enqueue must have empty metadata.
+- Key names must be unique and match `[A-Za-z][A-Za-z0-9._-]{0,63}`. Supported types are `String`, `UUID`, `Boolean`, `Integer` and `Long`. Values use their text representation in a flat JSON object, for example `{"correlationId":"ca42ad99-cf22-45d2-9920-a2a8da093352"}`. The encoded object is limited to 4096 UTF-8 bytes including escaping. An invalid policy fails at configuration time. A type conflict or oversized snapshot fails before insertion.
+- `OutboxSender` receives the same immutable `message.metadata()` map on every attempt, including after a restart. Read it directly from the envelope. The worker does not install it as a thread context. A malformed stored object follows the normal retry limits without blocking the next row. Use `message.id()` for deduplication. Different messages can share one correlation ID.
+- The built-in Kafka sender still writes only the message ID header. Inbox does not automatically restore execution context. Custom senders can read the map directly.
+
+See [OutboxSpec](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/outbox/OutboxSpec.groovy) and [OutboxMetadataSpec](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/outbox/OutboxMetadataSpec.groovy).
+
 ### Deliver and retry
 
 Provide one `com.filipmikolajzeglen.cqrs.persistence.outbox.OutboxSender` bean. Route by `message.topic()`, send the text payload and pass `message.id()` as the idempotency key. Return only after acknowledgement and throw on failure. Enable polling on the instances that deliver messages. Producers can leave the worker disabled.

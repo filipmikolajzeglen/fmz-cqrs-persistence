@@ -126,6 +126,34 @@ var messageId = context.execute(EnqueueMessageCommand.of(
 
 Spring i Micronaut rejestrują `EnqueueMessageCommandExecutor` wraz z modułem JPA w FMZ. Zleć zapis przed powrotem z komendy biznesowej. Wywołanie go w `afterCommit` zostawiłoby lukę między dwoma zatwierdzeniami. Błąd assemblera, wycofanie lub nieudane zatwierdzenie anuluje oba zapisy. Zwrócony UUID identyfikuje wiadomość. Potwierdzenie wysyłki następuje osobno. Aby nadać własny identyfikator, użyj `new EnqueueMessageCommand(new OutboxMessage(id, topic, payload))`. Powtórzenie klucza głównego powoduje błąd zapisu.
 
+### Trwałe metadane wykonania
+
+**Jeśli tabela już istnieje**, wykonaj [outbox-add-metadata.sql](src/main/resources/fmz/outbox-add-metadata.sql), zanim uruchomisz nowe wersje producentów i procesów wysyłających. Migracja dodaje opcjonalną kolumnę tekstową `metadata_json` i można ją powtórzyć. Stare rekordy i wiadomości od starszych producentów zawierają `NULL`, który przy odczycie daje pustą mapę. Przy nowej instalacji wystarczy zaktualizowany [outbox.sql](src/main/resources/fmz/outbox.sql). Zaktualizuj procesy wysyłające przed włączeniem eksportu, aby wcześniejsze wersje nie pominęły nowych pól.
+
+W Springu i Micronaucie zarejestruj po stronie producenta jeden bean [OutboxContext](src/main/java/com/filipmikolajzeglen/cqrs/persistence/outbox/OutboxContext.java). Domyślnie lista eksportu jest pusta. Obejmuje wszystkie tematy tego producenta. Klucze `afterCommit` również trzeba wybrać jawnie. Wybieraj tylko dane techniczne przeznaczone dla wszystkich tych odbiorców. Sesje, tokeny i uprawnienia pozostaw lokalnie, a fakty biznesowe umieść w kontrakcie zdarzenia.
+
+W czystej Javie zarejestruj executor w dispatcherze. Przykład zakłada aktywną transakcję JPA, identyfikator `requestId` typu UUID oraz gotowy tekst `payload`. Executor pobiera teraz bieżący zakres przez `DelegatingCommandExecutor`, dlatego wywołuj go przez dispatcher.
+
+```java
+static final ContextKey<UUID> CORRELATION_ID = ContextKey.of("correlationId", UUID.class);
+```
+
+```java
+var policy = OutboxContext.of(CORRELATION_ID);
+var executor = new EnqueueMessageCommandExecutor(entityManager, policy);
+var dispatcher = new DispatcherRegistry(List.of(executor), List.of());
+var execution = ExecutionContext.empty().with(CORRELATION_ID, requestId);
+var id = dispatcher.withContext(execution)
+      .execute(EnqueueMessageCommand.of("example-entity.created.v1", payload));
+```
+
+- Zarówno `EnqueueMessageCommand`, jak i `EventPublishCommand` zapamiętują wartości z chwili dodania wiadomości do kolejki. Jeden `INSERT` zapisuje identyfikator, temat, treść i wybrane metadane. Brakujące klucze są pomijane. Pusty zestaw daje SQL `NULL`. Koperta przekazana przy tworzeniu komendy musi mieć puste metadane.
+- Nazwy kluczy muszą być unikalne i pasować do `[A-Za-z][A-Za-z0-9._-]{0,63}`. Obsługiwane typy to `String`, `UUID`, `Boolean`, `Integer` i `Long`. Wartości zapisujemy jako tekst w płaskim obiekcie JSON, np. `{"correlationId":"ca42ad99-cf22-45d2-9920-a2a8da093352"}`. Limit całego obiektu po zakodowaniu wynosi 4096 bajtów UTF-8. Błędna deklaracja kluczy przerywa konfigurację. Konflikt typów lub przekroczenie limitu powoduje błąd przed zapisem.
+- `OutboxSender` otrzymuje tę samą niezmienną mapę `message.metadata()` przy każdej próbie, również po restarcie. Odczytuj ją z koperty. Proces wysyłający nie ustawia jej jako kontekstu wątku. Błędny JSON w bazie podlega regułom ponowień i nie blokuje następnego rekordu. Do deduplikacji używaj `message.id()`. Wiele wiadomości może mieć tę samą korelację.
+- Wbudowany nadawca Kafki nadal dodaje tylko nagłówek identyfikatora wiadomości. Inbox nie odtwarza automatycznie kontekstu wykonania. Własny nadawca może odczytać mapę bezpośrednio.
+
+Zobacz [OutboxSpec](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/outbox/OutboxSpec.groovy) i [OutboxMetadataSpec](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/outbox/OutboxMetadataSpec.groovy).
+
 ### Wysyłka i ponawianie
 
 Zarejestruj jeden bean `com.filipmikolajzeglen.cqrs.persistence.outbox.OutboxSender`. Wybierz odbiorcę według `message.topic()`, wyślij tekstową treść i przekaż `message.id()` jako klucz idempotencji. Zakończ metodę dopiero po potwierdzeniu odbioru. Przy błędzie zgłoś wyjątek. Włącz odpytywanie bazy na instancjach wysyłających wiadomości. Instancje, które tylko zapisują wiadomości, mogą pozostawić wysyłkę wyłączoną.

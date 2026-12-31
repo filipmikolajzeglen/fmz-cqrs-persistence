@@ -2,6 +2,7 @@ CREATE TABLE IF NOT EXISTS fmz_outbox (
     id              VARCHAR(36) PRIMARY KEY,
     topic           VARCHAR(200) NOT NULL,
     payload         TEXT NOT NULL,
+    metadata_json   TEXT,
     created_at      TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     available_at    TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     attempts        INTEGER NOT NULL DEFAULT 0,
