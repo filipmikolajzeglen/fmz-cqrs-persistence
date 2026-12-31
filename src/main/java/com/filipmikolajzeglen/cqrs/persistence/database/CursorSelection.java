@@ -45,6 +45,12 @@ final class CursorSelection<T>
       return columns.size() - 1;
    }
 
+   int addHidden(Selection<?> selection)
+   {
+      columns.add(selection);
+      return columns.size() - 1;
+   }
+
    Selection<?>[] columns()
    {
       return columns.toArray(Selection<?>[]::new);

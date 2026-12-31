@@ -221,4 +221,104 @@ class DatabaseCursorSpec extends DBSpecification {
       thrown(IllegalArgumentException)
       sql.empty
    }
+
+   def "reverse traversal restores every page across ties, nullable keys and mixed orders (#direction, #limit)"() {
+      given:
+      def query = DatabaseQuery.builder(DummyDatabaseEntity).property('flag').equalTo(false)
+            .orderBy('name', Order.Direction.ASC).build()
+      def expected = dispatcher.perform(query, ResultStrategy.all().orderedBy('number', direction))*.id.collate(limit)
+      def fetch = { token ->
+         def strategy = token == null ? ResultStrategy.cursor(limit) : ResultStrategy.cursor(limit, token)
+         dispatcher.perform(query, strategy.orderedBy('number', direction))
+      }
+      sql.clear()
+
+      when:
+      def page = fetch(null)
+      def visited = []
+      for (int i = 0; i < expected.size(); i++) {
+         assert page.content*.id == expected[i]
+         assert page.hasPrevious() == (i > 0)
+         visited << page
+         if (i + 1 < expected.size()) page = fetch(page.nextCursor)
+      }
+      assert !page.hasNext()
+      for (int i = expected.size() - 2; i >= 0; i--) {
+         page = fetch(page.previousCursor)
+         assert page.content*.id == expected[i]
+         assert page.nextCursor == visited[i].nextCursor
+         assert page.previousCursor == visited[i].previousCursor
+      }
+
+      then:
+      !page.hasPrevious()
+      sql.size() == 2 * expected.size() - 1
+      sql.every { !it.contains('offset') && !it.contains('count(') }
+
+      where:
+      limit | direction
+      1     | Order.Direction.ASC
+      3     | Order.Direction.DESC
+      4     | Order.Direction.ASC
+      16    | Order.Direction.DESC
+   }
+
+   def "a reverse cursor keeps tuple keys private and returns the nearest records for a changed limit"() {
+      given:
+      def builder = DatabaseQuery.builder(DummyDatabaseEntity).orderBy('id', Order.Direction.DESC).select('name')
+      def query = builder.asTuple()
+      def first = dispatcher.perform(query, ResultStrategy.cursor(4))
+      def second = dispatcher.perform(query, ResultStrategy.cursor(4, first.nextCursor))
+
+      when:
+      def back = dispatcher.perform(query, ResultStrategy.cursor(2, second.previousCursor))
+      def again = dispatcher.perform(query, ResultStrategy.cursor(4, back.nextCursor))
+
+      then:
+      back.content.collect { it.get('name') } == first.content.takeRight(2).collect { it.get('name') }
+      back.content.every { it.elements*.alias == ['name'] && it.toArray().length == 1 }
+      back.hasPrevious() && back.hasNext()
+      again.content.collect { it.get(0) } == second.content.collect { it.get(0) }
+
+      when:
+      dispatcher.perform(builder.orderBy('number', Order.Direction.ASC).build(),
+            ResultStrategy.cursor(2, second.previousCursor))
+
+      then:
+      thrown(IllegalArgumentException)
+   }
+
+   def "reverse seek reuses the saved keys after boundary deletion and rechecks the opposite side"() {
+      given:
+      def query = DatabaseQuery.builder(DummyDatabaseEntity).property('id').in([1L, 2L, 3L]).build()
+      def first = dispatcher.perform(query, ResultStrategy.cursor(2))
+      def last = dispatcher.perform(query, ResultStrategy.cursor(2, first.nextCursor))
+      entityManager.remove(last.content.first())
+      entityManager.flush()
+      sql.clear()
+
+      when:
+      def previous = dispatcher.perform(query, ResultStrategy.cursor(2, last.previousCursor))
+      def empty = dispatcher.perform(query, ResultStrategy.cursor(2, first.nextCursor))
+
+      then:
+      previous.content*.id == [1L, 2L]
+      !previous.hasNext() && !previous.hasPrevious()
+      empty.content.empty && !empty.hasNext() && !empty.hasPrevious()
+      sql.size() == 2
+   }
+
+   def "a new filter is applied to both the page and the opposite direction"() {
+      given:
+      def query = DatabaseQuery.builder(DummyDatabaseEntity).build()
+      def token = dispatcher.perform(query, ResultStrategy.cursor(3)).nextCursor
+      def filtered = DatabaseQuery.builder(DummyDatabaseEntity).property('id').in([5L, 6L]).build()
+
+      when:
+      def result = dispatcher.perform(filtered, ResultStrategy.cursor(1, token))
+
+      then:
+      result.content*.id == [5L]
+      !result.hasPrevious() && result.hasNext()
+   }
 }

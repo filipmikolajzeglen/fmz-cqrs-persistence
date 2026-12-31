@@ -41,12 +41,15 @@ final class CursorToken
       codecs = attributes.stream().map(Codec::of).toList();
    }
 
-   String encode(List<Object> values)
+   record Position(boolean backwards, List<Object> values) {}
+
+   String encode(List<Object> values, boolean backwards)
    {
       var bytes = new ByteArrayOutputStream();
       try (var out = new DataOutputStream(bytes))
       {
-         out.writeUTF(scope);
+         // Leave the original forward format unchanged.
+         out.writeUTF(backwards ? "before:" + scope : scope);
          for (int i = 0; i < codecs.size(); i++)
          {
             var value = values.get(i);
@@ -69,7 +72,7 @@ final class CursorToken
       return result;
    }
 
-   List<Object> decode(String token)
+   Position decode(String token)
    {
       if (token.length() > MAX_LENGTH)
       {
@@ -82,7 +85,9 @@ final class CursorToken
       }
       try (var in = new DataInputStream(new ByteArrayInputStream(bytes)))
       {
-         if (!scope.equals(in.readUTF()))
+         String header = in.readUTF();
+         boolean backwards = header.equals("before:" + scope);
+         if (!backwards && !header.equals(scope))
          {
             throw new IllegalArgumentException("Cursor does not match the entity and ordering");
          }
@@ -100,7 +105,7 @@ final class CursorToken
          {
             throw new IllegalArgumentException("Unexpected trailing cursor data");
          }
-         return values;
+         return new Position(backwards, values);
       }
       catch (IOException | java.time.DateTimeException ex)
       {

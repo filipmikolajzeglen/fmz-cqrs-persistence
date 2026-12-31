@@ -1,0 +1,258 @@
+# FMZ CQRS Persistence
+
+[English](README.md) · **Polski**
+
+Do odczytu służy `DatabaseQuery`, do pojedynczej zmiany `DatabaseCommand`, a do aktualizacji zbiorczej `DatabaseSuperCommand`. Moduł korzysta z JPA 3.2. Testy obejmują Hibernate i PostgreSQL 16. W aplikacji najprościej skorzystać ze wstrzykniętego `Dispatcher`.
+
+```java
+var query = DatabaseQuery.builder(MyEntity.class)
+      .property(MyEntity::isActive).equalTo(true)
+      .orderBy(MyEntity::getName, Order.Direction.ASC)
+      .build();
+
+var results = dispatcher.perform(query, ResultStrategy.all());
+```
+
+## Instalacja
+
+```xml
+<dependency>
+  <groupId>com.filipmikolajzeglen.cqrs</groupId>
+  <artifactId>fmz-cqrs-persistence</artifactId>
+  <version>2.0.5-SNAPSHOT</version>
+</dependency>
+```
+
+Użyj Javy 21 i `com.filipmikolajzeglen:fmz-parent:2.0.4`. Przy lokalnych wersjach SNAPSHOT zainstaluj najpierw zależności przez `mvn clean install`. Jeśli korzystasz z GitHub Packages, skonfiguruj dane dostępowe poza projektem. W adresie wskaż właściciela i repozytorium publikujące pakiet. Poniższe przykłady pokazują konfigurację Mavena i Gradle.
+
+```xml
+<repositories>
+  <repository>
+    <id>github</id>
+    <url>https://maven.pkg.github.com/filipmikolajzeglen/fmz-cqrs-persistence</url>
+  </repository>
+</repositories>
+```
+
+```groovy
+repositories {
+    maven {
+        url = uri("https://maven.pkg.github.com/filipmikolajzeglen/fmz-cqrs-persistence")
+        credentials {
+            username = project.findProperty("gpr.secureUser") ?: System.getenv("USERNAME_GITHUB")
+            password = project.findProperty("gpr.key") ?: System.getenv("TOKEN_GITHUB")
+        }
+    }
+}
+```
+
+Najpierw zainstaluj `fmz-values:1.0.0-SNAPSHOT` i `fmz-cqrs-core:2.0.5-SNAPSHOT`. Uruchom Docker przed `mvn clean install`. [Spring](https://github.com/filipmikolajzeglen/fmz-cqrs-spring) używa `@EnableCqrs` z `EntityManager` lub `EntityManagerFactory`. [Micronaut](https://github.com/filipmikolajzeglen/fmz-cqrs-micronaut) potrzebuje beana `EntityManager`. Oba adaptery rejestrują executory i performery bazodanowe. Przy integracji ręcznej przekaż menedżera encji powiązanego z transakcją i samodzielnie zapewnij transakcję zapisu.
+
+```java
+// Create a new entity and persist it
+EntityManager entityManager = ...; // obtain from your context
+DatabaseCommandExecutor<MyEntity> executor = new DatabaseCommandExecutor<>(entityManager);
+
+MyEntity entity = new MyEntity();
+entity.setName("John");
+entity.setActive(true);
+
+// Persist the entity
+DatabaseCommand<MyEntity> createCommand = DatabaseCommand.create(entity);
+executor.execute(createCommand);
+
+// Update the entity
+entity.setActive(false);
+DatabaseCommand<MyEntity> updateCommand = DatabaseCommand.update(entity);
+executor.execute(updateCommand);
+
+// Remove the entity
+DatabaseCommand<MyEntity> removeCommand = DatabaseCommand.remove(entity);
+executor.execute(removeCommand);
+
+// Flush the persistence context
+DatabaseCommand<MyEntity> flushCommand = DatabaseCommand.flush();
+executor.execute(flushCommand);
+```
+
+```java
+// Build a query for all active entities named "John"
+DatabaseQuery<MyEntity> query = DatabaseQuery.<MyEntity>builder(MyEntity.class)
+    .property(MyEntity::getName).equalTo("John")
+    .property(MyEntity::isActive).equalTo(true)
+    .build();
+
+DatabaseQueryPerformer<MyEntity> performer = new DatabaseQueryPerformer<>(entityManager);
+
+// Get all results
+List<MyEntity> results = performer.perform(query, ResultStrategy.all());
+
+// Get only the first result
+Optional<MyEntity> first = performer.perform(query, ResultStrategy.first());
+
+// Check if any entity matches the query
+boolean exists = performer.perform(query, ResultStrategy.exist());
+
+// Count matching entities
+long count = performer.perform(query, ResultStrategy.count());
+```
+
+## Filtry i argumenty opcjonalne
+
+Przekazuj `com.filipmikolajzeglen.values.Input` przez DTO. `Choice` rozstrzygaj w miejscu, które zna regułę domyślną. Krok opcjonalny dotyczy tylko następnego porównania, z zachowaniem wcześniejszego `not()` i `then(...)`. Przyjmuje również argumenty dopuszczające `null` oraz `Optional`.
+
+```java
+Input<Boolean> active = Input.of(false);
+Input<List<Long>> ids = Input.omitted();
+Input<List<PropertyBuilder.Getter<MyEntity, ?>>> columns = Input.of(List.of(MyEntity::getName));
+var query = DatabaseQuery.builder(MyEntity.class)
+    .optionally().columns(columns)
+    .property(MyEntity::getId).optionally().in(ids)
+    .property(MyEntity::isActive).optionally().equalTo(active)
+    .build();
+```
+
+| Argument | `equalTo` | `in` | `columns` |
+| --- | --- | --- | --- |
+| `Input.omitted()` | Pomiń | Pomiń | Zachowaj wybór |
+| `Input.of(null)` | `IS NULL`, po negacji `IS NOT NULL` | Błąd | Błąd |
+| `Input.of(List.of())` | — | Brak dopasowań | Zachowaj wybór |
+| Wartość | Porównaj, również `false` | Filtruj według kolekcji | Wybierz pola |
+
+Pusty `Optional` pomija porównanie. Podana pusta kolekcja w `in` nie pasuje do żadnego wiersza, również w `inIfPresent(Optional.of(List.of()))`. Element `null` w kolekcji obejmuje SQL NULL. Dla pojedynczego pola użyj `isNull()`. Gotowe zapytanie kopiuje listę ograniczeń i kolekcje IN. Dane przechwytywane przez własne predykaty powinny być niemodyfikowalne.
+
+## Wartości domenowe i projekcje
+
+Dla jednej kolumny rozszerz `ValueConverter<ExampleMinutes, Integer>`. W publicznym konstruktorze bez argumentów wywołaj `super(ExampleMinutes::value, ExampleMinutes::new)`. Oznacz klasę przez `@Converter`, a pole przez `@Convert(converter = ExampleMinutesConverter.class)`. Filtruj po typie atrybutu z Javy. Pobrana wartość zachowuje typ VO. Jeśli JPA generuje `Long`, rozpakuj publiczny identyfikator przy tworzeniu filtra.
+
+```java
+var query = DatabaseQuery.builder(ExampleEntity.class)
+      .select(ExampleEntity::getMinutes)
+      .property(ExampleEntity::getMinutes).equalTo(new ExampleMinutes(15))
+      .build();
+```
+
+```java
+public final class ServiceQuery extends AutonomousQuery<Service> {
+    private final boolean active;
+
+    private ServiceQuery(boolean active) {
+        this.active = active;
+    }
+
+    public static ServiceQuery of(boolean active) {
+        return new ServiceQuery(active);
+    }
+
+    @Override
+    protected <R> R perform(AutonomousQueryContext context, ResultStrategy<Service, R> resultStrategy) {
+        var query = DatabaseQuery.builder(Service.class)
+            .select(Service::getLabel, Service::getMinutes)
+            .property(Service::isActive).equalTo(active)
+            .orderBy(Service::getLabel, Order.Direction.ASC)
+            .build();
+
+        return context.perform(query, resultStrategy);
+    }
+}
+
+List<Service> rows = dispatcher.perform(ServiceQuery.of(true), ResultStrategy.all());
+```
+
+- Bez `select` lub po `selectAll()` JPA zwraca pełne encje. Kolejne `select` zastępuje wybór. `select(getters)` wymaga przynajmniej jednego pola. Przy `optionally().columns(columns)` pominięcie i pusta kolekcja zachowują aktualny wybór. To samo dotyczy `select(Optional)`.
+- `DatabaseQueryPerformer` wypełnia wybrane pola podstawowe w nowej, niezarządzanej instancji. Pozostałe zachowują wartości domyślne konstruktora. Potrzebny jest konstruktor bezargumentowy i dostęp do pól JPA lub settery. Nieznane pola, relacje, zagnieżdżone ścieżki i duplikaty są odrzucane. **Częściowych encji nie zapisuj ani nie przekazuj do merge.**
+- Filtrowanie i sortowanie może używać innych pól. Dla `all()` powyższy SQL pobiera tylko `label` i `minutes`. Do DTO użyj [QueryAssembler](https://github.com/filipmikolajzeglen/fmz-assemblers). Bezpośrednie `into(Record.class)` i `asTuple()` obsługuje `DatabaseProjectionQueryPerformer`. Zobacz [przykłady PostgreSQL](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/database/DatabaseProjectionSpec.groovy).
+
+## Aktualizacje zbiorcze i migracja do 2.0.5
+
+```java
+// Set all inactive users named "John" to active
+DatabaseSuperCommand<MyEntity> superCommand = DatabaseSuperCommand
+    .update(MyEntity.class)
+    .set(MyEntity::setActive, true)
+    .where(
+        DatabaseQuery.<MyEntity>builder(MyEntity.class)
+            .property(MyEntity::getName).equalTo("John")
+            .property(MyEntity::isActive).equalTo(false)
+            .build()
+    );
+
+int changed = dispatcher.execute(superCommand);
+```
+
+```java
+DatabaseQuery<MyEntity> scoped = DatabaseQuery.builder(MyEntity.class)
+    .property(MyEntity::getOwnerId).equalTo(ownerId)
+    .property(MyEntity::getId).in(allowedIds)
+    .property(MyEntity::getName).optionally().equalTo(name)
+    .build();
+
+int changed = dispatcher.execute(DatabaseSuperCommand.update(MyEntity.class)
+    .set(MyEntity::setActive, true).where(scoped));
+```
+
+Użyj `where(DatabaseQuery)` z ograniczeniami dla tej samej encji. Brak predykatu, przypisań lub filtrów powoduje błąd przed SQL. `allRows()` jawnie zezwala na aktualizację całej tabeli. Ograniczenia właściciela przekaż niezależnie od opcjonalnych filtrów. Własny predykat może pasować do wszystkich wierszy.
+
+Uruchamiaj `DatabaseSuperCommandExecutor` w transakcji zapisu. Aktualizacja zbiorcza pomija zarządzane instancje i sprawdzanie wersji poszczególnych encji. Najpierw wykonaj `flush` bieżących zmian. Po aktualizacji wyczyść kontekst lub odśwież zmienione encje przed ponownym odczytem.
+
+## Sortowanie i stronicowanie
+
+`all`, `first`, `paged`, `sliced` i `cursor` obsługują sortowanie. Zezwalaj tylko na znane klucze klienta. Najpierw obowiązuje kolejność klienta, potem `orderBy` lub `withFallbackOrderBy` zapytania, a na końcu pozostałe pola ID rosnąco. Przy powtórzeniu klucza wygrywa pierwszy kierunek. SQL sortuje wiersze przed ograniczeniem wyniku.
+
+```java
+// Sort ascending by the "name" field
+List<MyEntity> entities = performer.perform(
+    query,
+    ResultStrategy.<MyEntity>all().orderedByAsc("name")
+);
+
+// Sort descending by "createdAt", then ascending by "name"
+PagedResult<MyEntity> page = performer.perform(
+    query,
+    ResultStrategy.<MyEntity>paged(0, 10)
+        .orderedByDesc("createdAt")
+        .orderedByAsc("name")
+);
+```
+
+```java
+OrderedResultStrategy<MyEntity, ?> resultStrategy = ResultStrategy.<MyEntity>all()
+    .orderedByAsc("name")
+    .orderedByDesc("createdAt");
+
+List<Order> orders = resultStrategy.getOrders();
+for (Order order : orders) {
+    System.out.println(order.getProperty() + " " + order.getDirection());
+}
+```
+
+`paged(page, size)` pobiera stronę i oddzielnie liczy wyniki. Liczba elementów ma typ `long`. Przekroczenie zakresu `int` dla liczby stron powoduje błąd. `sliced(offset, limit)` odczytuje dodatkowy wiersz bez zliczania. `count` i `exist` pomijają tworzenie obiektów wynikowych.
+
+## Paginacja kursorowa w obu kierunkach
+
+
+```java
+CursorResult<MyEntity> first = dispatcher.perform(query, ResultStrategy.cursor(20));
+if (first.hasNext()) {
+    var second = dispatcher.perform(query, ResultStrategy.cursor(20, first.getNextCursor()));
+    if (second.hasPrevious()) {
+        var back = dispatcher.perform(query, ResultStrategy.cursor(20, second.getPreviousCursor()));
+    }
+}
+```
+
+
+Token zawiera kierunek. Przy każdym wywołaniu zachowaj zapytanie, filtry i sortowanie. Poprzedni kursor wskazuje zakres **przed pierwszym widocznym wierszem**, a następny **za ostatnim widocznym wierszem**. Obie strony zachowują kolejność prezentacji. Brak sąsiedniej strony oznacza `null`. Sprawdzaj `hasPrevious()` oraz `hasNext()`. Zacznij od `cursor(limit)`. Wersja dwuargumentowa odrzuca `null` i pusty token. Po zmianie limitu otrzymasz najbliższe wiersze z wybranej strony granicy.
+
+`CursorResult` zawiera niemodyfikowalną listę, limit i dwa opcjonalne kierunki. Nie podaje liczby wszystkich wyników ani numeru strony. Każde wywołanie czyta aktualne dane. Zmiana kluczy sortowania może przesunąć rekord na inną stronę.
+
+
+Jedno wywołanie wykonuje jedno polecenie SQL z limitem `limit + 1`, bez `OFFSET` i `COUNT`. Przy cofaniu JPA odwraca porównania, kierunki sortowania i pozycje wartości pustych. Odrzuca dodatkowy wiersz i przywraca kolejność przed mapowaniem. Przy ASC wartości NULL są na końcu, przy DESC na początku. Dla kontynuacji podzapytanie `EXISTS` w tym samym SQL sprawdza drugą stronę z bieżącymi filtrami, także po usunięciu wiersza granicznego. Budowanie predykatów powinno dawać powtarzalny wynik. Pusta strona nie ma kursorów. Dobierz indeksy do filtrów i sortowania.
+
+SQL pobiera także brakujące klucze sortowania. Częściowe encje, krotki i DTO udostępniają tylko wybrane pola. Używaj atrybutów podstawowych, również poszczególnych pól `@IdClass`. Osadzone ID, relacje i kolekcje nie są obsługiwane. Kluczem może być tekst, liczba, boolean, enum, UUID lub popularny typ `java.time`. Przy VO oznacz pole lub getter przez `@Convert`. Użyj publicznej, bezstanowej klasy bezpośrednio rozszerzającej `ValueConverter<V, C>` z publicznym konstruktorem bezargumentowym i obsługiwanym typem kolumny.
+
+**Tokeny zawierają czytelne wartości kluczy, również ukrytych pól.** Format to niepodpisany Base64 bez dopełnienia, bezpieczny dla URL, do 16 384 znaków. Performer sprawdza encję i efektywne sortowanie. Każde żądanie wymaga własnej autoryzacji i zastosowania filtrów. Ogranicz rozmiar strony i zabezpiecz token w aplikacji, jeśli wymagasz poufności lub integralności. [Testy regresyjne PostgreSQL](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/database/DatabaseCursorSpec.groovy)
+
+## Mentoring
+
+Paweł 'nivertius' Płazieński — [Perfectable](https://source.perfectable.org/)

@@ -1,19 +1,20 @@
 # FMZ CQRS Persistence
 
-This module provides generic persistence support for the FMZ CQRS framework using JPA/Hibernate.  
-It contains abstractions and implementations for command executors and query performers, as well as builder utilities for constructing type-safe queries and batch operations.
+**English** · [Polski](README.pl.md)
 
-## Features
+Use `DatabaseQuery` for reads, `DatabaseCommand` for individual changes and `DatabaseSuperCommand` for bulk updates. The module uses JPA 3.2 and is tested with Hibernate and PostgreSQL 16. The simplest client uses an injected `Dispatcher`.
 
-- Generic `DatabaseCommand` and `DatabaseQuery` abstractions
-- Command executors and query performers for JPA (`DatabaseCommandExecutor`, `DatabaseQueryPerformer`)
-- Type-safe property and restriction builders
-- Batch update support via `DatabaseSuperCommand`
-- No dependency on Spring or Micronaut (integration is provided in separate modules)
+```java
+var query = DatabaseQuery.builder(MyEntity.class)
+      .property(MyEntity::isActive).equalTo(true)
+      .orderBy(MyEntity::getName, Order.Direction.ASC)
+      .build();
+
+var results = dispatcher.perform(query, ResultStrategy.all());
+```
+
 
 ## Installation
-
-Add the dependency to your `pom.xml`:
 
 ```xml
 <dependency>
@@ -23,27 +24,21 @@ Add the dependency to your `pom.xml`:
 </dependency>
 ```
 
-This development version uses local snapshots. Install the matching FMZ modules locally before building a consumer.
-
-## Important for GitHub Packages
-
-To fetch dependencies from GitHub Packages, you **must** add the following to your `pom.xml`:
+Use Java 21 and `com.filipmikolajzeglen:fmz-parent:2.0.4`. For local snapshots install the matching dependencies with `mvn clean install` first. If you use GitHub Packages, configure credentials outside the repository. Set the repository URL to the owner and repository hosting the package. The following examples configure Maven and Gradle.
 
 ```xml
 <repositories>
   <repository>
     <id>github</id>
-    <url>https://maven.pkg.github.com/filipmikolajzeglen</url>
+    <url>https://maven.pkg.github.com/filipmikolajzeglen/fmz-cqrs-persistence</url>
   </repository>
 </repositories>
 ```
 
-And for **Gradle** (in your `build.gradle`):
-
 ```groovy
 repositories {
     maven {
-        url = uri("https://maven.pkg.github.com/filipmikolajzeglen")
+        url = uri("https://maven.pkg.github.com/filipmikolajzeglen/fmz-cqrs-persistence")
         credentials {
             username = project.findProperty("gpr.secureUser") ?: System.getenv("USERNAME_GITHUB")
             password = project.findProperty("gpr.key") ?: System.getenv("TOKEN_GITHUB")
@@ -52,17 +47,7 @@ repositories {
 }
 ```
 
-Without this, Maven or Gradle will not be able to download dependencies from the GitHub repository.
-
-## Usage
-
-Add this module as a dependency to your project. The framework adapters register the database components automatically.
-
-- With `fmz-cqrs-spring`, enable `@EnableCqrs` and supply an `EntityManager` or an `EntityManagerFactory`.
-- With `fmz-cqrs-micronaut`, supply an `EntityManager` bean.
-- For manual registration, use the executors and performers shown below.
-
-### Example: Creating and Executing a Command
+Install `fmz-values:1.0.0-SNAPSHOT` and `fmz-cqrs-core:2.0.5-SNAPSHOT` first. Start Docker for `mvn clean install`. [Spring](https://github.com/filipmikolajzeglen/fmz-cqrs-spring) uses `@EnableCqrs` with an `EntityManager` or `EntityManagerFactory`. [Micronaut](https://github.com/filipmikolajzeglen/fmz-cqrs-micronaut) needs an `EntityManager` bean. Both discover the database executors and performers. For manual integration, supply a transaction-bound entity manager and manage the write transaction yourself.
 
 ```java
 // Create a new entity and persist it
@@ -91,8 +76,6 @@ DatabaseCommand<MyEntity> flushCommand = DatabaseCommand.flush();
 executor.execute(flushCommand);
 ```
 
-### Example: Building and Executing a Query
-
 ```java
 // Build a query for all active entities named "John"
 DatabaseQuery<MyEntity> query = DatabaseQuery.<MyEntity>builder(MyEntity.class)
@@ -115,9 +98,9 @@ boolean exists = performer.perform(query, ResultStrategy.exist());
 long count = performer.perform(query, ResultStrategy.count());
 ```
 
-## Supplied and omitted arguments
+## Filters and optional arguments
 
-Install `com.filipmikolajzeglen:fmz-values:1.0.0-SNAPSHOT` before building locally. Use `com.filipmikolajzeglen.values.Input` for filter arguments and optional columns. Resolve any `Choice` in the command or query that owns the default.
+Pass `com.filipmikolajzeglen.values.Input` through DTOs and resolve `Choice` where the default is defined. The optional step applies to the next comparison only, preserving preceding `not()` and `then(...)`. It also accepts nullable arguments and `Optional`.
 
 ```java
 Input<Boolean> active = Input.of(false);
@@ -130,29 +113,25 @@ var query = DatabaseQuery.builder(MyEntity.class)
     .build();
 ```
 
-| Input argument | `equalTo` | `in` | `columns` |
+| Input | `equalTo` | `in` | `columns` |
 | --- | --- | --- | --- |
-| `Input.omitted()` | Skip filter | Skip filter | Keep current selection |
-| `Input.of(null)` | `IS NULL`, or `IS NOT NULL` after `not()` | Reject | Reject |
-| `Input.of(List.of())` | — | Match no rows | Keep current selection |
-| Concrete value | Compare, including false | Filter by the IDs | Select those columns |
+| `Input.omitted()` | Skip | Skip | Keep selection |
+| `Input.of(null)` | `IS NULL`, negated `IS NOT NULL` | Reject | Reject |
+| `Input.of(List.of())` | — | No matches | Keep selection |
+| Value | Compare, including false | Filter by the collection | Select fields |
 
-A missing restriction alone never authorizes a bulk update. See [query tests](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/database/DatabaseProjectionSpec.groovy).
+An empty `Optional` skips the comparison. A supplied empty collection in `in` matches nothing, including `inIfPresent(Optional.of(List.of()))`. A null element in a collection includes SQL NULL. Use `isNull()` for a scalar. Built queries copy restrictions and IN collections. Keep data captured by custom predicates immutable.
 
-## Domain values in one column
+## Domain values and projections
 
-Declare a concrete `com.filipmikolajzeglen.values.jpa.ValueConverter<Minutes, Integer>` with a no-argument constructor calling `super(Minutes::value, Minutes::new)`. Annotate the converter with `@Converter` and the field with `@Convert(converter = MinutesConverter.class)`. The JPA provider handles conversion when binding the parameter and reading the column.
+For one column extend `ValueConverter<ExampleMinutes, Integer>` with a public no-arg constructor calling `super(ExampleMinutes::value, ExampleMinutes::new)`. Add `@Converter` to that class and `@Convert(converter = ExampleMinutesConverter.class)` to the field. Filter on the Java attribute type. A selected attribute remains a VO. Unwrap public ID wrappers if JPA generates a `Long`.
 
 ```java
 var query = DatabaseQuery.builder(ExampleEntity.class)
       .select(ExampleEntity::getMinutes)
-      .property(ExampleEntity::getMinutes).equalTo(new Minutes(15))
+      .property(ExampleEntity::getMinutes).equalTo(new ExampleMinutes(15))
       .build();
 ```
-
-Use the Java attribute type in the predicate. The partial result still exposes `Minutes`. Unselected properties remain unset, so never save that instance. For a generated `Long` ID with a public `ExampleEntityId` wrapper, unwrap the ID at the query boundary. The example project tests parameter binding, projection, counting and invalid stored data against PostgreSQL.
-
-## Select only the columns you need
 
 ```java
 public final class ServiceQuery extends AutonomousQuery<Service> {
@@ -181,39 +160,11 @@ public final class ServiceQuery extends AutonomousQuery<Service> {
 List<Service> rows = dispatcher.perform(ServiceQuery.of(true), ResultStrategy.all());
 ```
 
-With `select` and `all()`, the SQL result contains only `label` and `minutes`. Cursor windows also fetch any missing ordering keys internally. The database can still filter on
-`active` and use the identifier for stable ordering. `DatabaseQueryPerformer` creates a fresh unmanaged
-`Service` for each row, even when the persistence context already contains the same ID. Other fields
-retain their constructor or Java defaults. **Use these objects only for reading.** Never persist, merge
-or update them. For an API response, expose a DTO so unset fields cannot leak as nulls or misleading zeroes.
+- Without `select` or after `selectAll()`, JPA returns full entities. A second `select` replaces the previous selection. `select(getters)` requires at least one field. With `optionally().columns(columns)`, omission and empty collections preserve the current selection. `select(Optional)` follows the same rule.
+- `DatabaseQueryPerformer` populates only selected basic fields in a fresh unmanaged instance. Other fields retain constructor defaults. Use a no-argument constructor and JPA field access or setters. Unknown fields, associations, nested paths and duplicate fields are rejected. **Never persist or merge partial entities.**
+- Filtering and sorting on other fields remains possible. With `all()` the SQL above selects only `label` and `minutes`. For DTOs use [QueryAssembler](https://github.com/filipmikolajzeglen/fmz-assemblers). Direct `into(Record.class)` and `asTuple()` use `DatabaseProjectionQueryPerformer`. See [PostgreSQL examples](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/database/DatabaseProjectionSpec.groovy).
 
-- Omit `select` or call `selectAll()` to request normal entities. A second `select` replaces the first.
-- Use `.select(getters)` for a required, nonempty collection of getter references.
-- Use `.optionally().columns(columns)` for a `Input`, a nullable collection or an `Optional` containing a collection.
-  A missing value or empty collection keeps the current selection unchanged. A fresh builder loads the full
-  entity. `.select(columns)` also accepts an `Optional` with the same behavior.
-- Pass getter references or mapped attribute names. Use direct JPA basic attributes and a no-argument
-  constructor. Field access and property access with a setter are supported. Relationships, embedded
-  paths, unknown names, duplicates and explicitly empty selections are rejected.
-- Express client ordering on the strategy. A query may declare secondary keys with
-  `.orderBy(Service::getLabel, Order.Direction.ASC)` or its alias `withFallbackOrderBy`. The performer appends missing
-  fallback keys after the requested ordering, then any remaining identifier attributes. A repeated
-  key keeps its first direction. SQL applies the complete ordering before limiting rows.
-- `paged` fetches one page and a count. `sliced` fetches one extra row to compute `hasNext`.
-  `count` and `exist` skip row materialization.
-
-Use a public query DTO and a `QueryAssembler` from
-[fmz-assemblers](https://github.com/filipmikolajzeglen/fmz-assemblers) for a DTO response.
-The assembler turns the DTO request into `ServiceQuery.of(request.isActive())`. Its result assembler
-maps selected rows to DTOs. The caller still uses `dispatcher.perform(query, strategy)`.
-
-The optional `.into(RecordType.class)` and `.asTuple()` terminals use `DatabaseProjectionQueryPerformer`
-for direct constructor and tuple queries. A regular `.select(...).build()` only needs `DatabaseQueryPerformer`.
-
-[DatabaseProjectionSpec](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/database/DatabaseProjectionSpec.groovy)
-checks the SQL select list, statement count and JPA persistence context on PostgreSQL.
-
-### Example: Batch Update with DatabaseSuperCommand
+## Bulk updates and migration to 2.0.5
 
 ```java
 // Set all inactive users named "John" to active
@@ -227,25 +178,8 @@ DatabaseSuperCommand<MyEntity> superCommand = DatabaseSuperCommand
             .build()
     );
 
-superCommand.execute(entityManager);
+int changed = dispatcher.execute(superCommand);
 ```
-
-## Migrating to 2.0.5
-
-- Use `where(DatabaseQuery)` with a nonempty filter for the same entity. Other query types are rejected at compile time.
-  A missing filter, a missing predicate or an empty assignment list fails before SQL.
-  To deliberately update an entire table use `DatabaseSuperCommand.update(MyEntity.class).set("active", false).allRows()`.
-- Include required ownership restrictions independently of optional search fields. A custom predicate can still
-  match every row. The library cannot infer authorization or tenant boundaries.
-- Execute bulk commands through the registered `DatabaseSuperCommandExecutor` inside a write transaction.
-  Criteria updates bypass managed instances and per-entity version checks. Flush pending changes first and
-  clear or refresh affected instances before re-reading them in the same persistence context.
-- `in(List.of())` and `inIfPresent(Optional.of(List.of()))` match zero rows. An empty `Optional` skips the filter.
-  A `null` element inside a collection includes SQL NULL. Use `isNull()` for scalar SQL NULL.
-- Use `.property(...).optionally().equalTo(value)` or `.property(...).optionally().in(values)` for nullable
-  arguments or `Optional` values. Present arguments apply the comparison, including `false` and empty IN lists.
-  The optional step applies only to the next comparison and preserves any preceding `not()` or `then(...)`.
-- Built queries snapshot their restriction lists and IN collections. Keep values captured by custom predicates immutable.
 
 ```java
 DatabaseQuery<MyEntity> scoped = DatabaseQuery.builder(MyEntity.class)
@@ -258,56 +192,13 @@ int changed = dispatcher.execute(DatabaseSuperCommand.update(MyEntity.class)
     .set(MyEntity::setActive, true).where(scoped));
 ```
 
-## Forward keyset pagination
+Use `where(DatabaseQuery)` with restrictions for the same entity. Missing predicates, empty assignments and missing filters fail before SQL. Use `allRows()` only to authorize a table-wide update. Always supply ownership restrictions independently of optional fields. A custom predicate can match every row.
 
-```java
-var query = DatabaseQuery.builder(ExampleEntity.class)
-      .select(ExampleEntity::getLabel)
-      .property(ExampleEntity::getActive).equalTo(true)
-      .orderBy(ExampleEntity::getLabel, Order.Direction.ASC)
-      .build();
+Run `DatabaseSuperCommandExecutor` in a write transaction. Criteria updates bypass managed instances and per-entity version checks. Flush pending changes first, then clear or refresh affected instances before reading them again.
 
-CursorResult<ExampleEntity> page = dispatcher.perform(query, ResultStrategy.cursor(20));
-while (true) {
-    consume(page.getContent());
-    if (!page.hasNext()) break;
-    page = dispatcher.perform(query, ResultStrategy.cursor(20, page.getNextCursor()));
-}
-```
+## Ordering and pagination
 
-Each request executes one bounded select, without `OFFSET` or `COUNT`. The performer reads up to `limit + 1` rows and derives the next cursor from the last **returned** row. If there are exactly `limit` matches, the next cursor is null. The cursor stores the key values, so deleting the boundary row does not invalidate the next read.
-
-Client order comes first, followed by missing query fallback properties and missing identifier attributes. ASC places nulls last and DESC places them first. The example seeks rows with a higher label or the same label and a higher ID. Both keys are selected internally. Only the requested label is assigned to the partial entity. The same rule applies to tuple and DTO results. Assemblers translate public order names and map only the visible page.
-
-- Use direct basic attributes, including each basic part of an `@IdClass`. Embedded IDs, associations and collection keys are unsupported. Standard keys include strings, numbers, booleans, enums, UUIDs and common `java.time` types. For a converted VO, declare `@Convert` on the persistent field or getter with a stateless, public, no-argument subclass directly extending `ValueConverter<V, C>` with a supported scalar column type.
-- Reuse the same query filters and ordering. The token checks entity type and effective order, and all restrictions are reapplied to every request. Updating sort keys between calls may move a row across the boundary. Use immutable keys for stable traversal. Match a database index to common filters and ordering.
-- Tokens are versioned, unpadded URL-safe Base64 with a maximum length of 16,384 characters. **They contain readable sort values, including hidden keys.** They are unsigned and do not bind the filters or caller. Apply authorization on every request. At an external API boundary, restrict sortable properties, cap page sizes and wrap the token when confidentiality or integrity is required.
-
-See [PostgreSQL regressions](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/database/DatabaseCursorSpec.groovy).
-
-## Sorting Support in Result Strategies
-
-Some result strategy types support sorting of results. These implement the `OrderedResultStrategy` interface, which allows you to specify the order of returned elements by one or more properties.
-
-The performer appends mapped identifier attributes in ascending order to break ties unless explicitly ordered.
-Map public sort keys to allowed entity attributes before dispatch. `paged(page, size)` loads one page and counts
-matches separately. `totalElements` is a `long`. An unrepresentable `int` page count fails explicitly.
-`sliced(offset, limit)` reads one extra row to determine `hasNext` without counting.
-
-### Supported ResultStrategy Types
-
-Sorting is available for the following result strategy types:
-- `ResultStrategy.all()` (`ListResultStrategy`)
-- `ResultStrategy.first()` (`FirstResultStrategy`)
-- `ResultStrategy.paged(...)` (`PagedResultStrategy`)
-- `ResultStrategy.sliced(...)` (`SliceResultStrategy`)
-- `ResultStrategy.cursor(...)` (`CursorResultStrategy`)
-
-### Defining Sorting
-
-To specify sorting, use the `orderedByAsc(property)` or `orderedByDesc(property)` methods on the result strategy instance. You can chain multiple calls to set sorting by several fields (in priority order).
-
-#### Example usage:
+`all`, `first`, `paged`, `sliced` and `cursor` accept ordering. Allow only known client keys. Client order comes first, then query defaults from `orderBy` or `withFallbackOrderBy`, then remaining ID fields in ascending order. The first direction wins for duplicate keys. SQL orders rows before limiting them.
 
 ```java
 // Sort ascending by the "name" field
@@ -325,10 +216,6 @@ PagedResult<MyEntity> page = performer.perform(
 );
 ```
 
-### Retrieving Sorting Information
-
-You can retrieve the list of declared sort orders using the `getOrders()` method:
-
 ```java
 OrderedResultStrategy<MyEntity, ?> resultStrategy = ResultStrategy.<MyEntity>all()
     .orderedByAsc("name")
@@ -340,12 +227,34 @@ for (Order order : orders) {
 }
 ```
 
-## Integration
+`paged(page, size)` fetches the page and a separate count. Total elements use `long`. A page count exceeding `int` fails explicitly. `sliced(offset, limit)` reads an extra row without counting. `count` and `exist` skip row materialization.
 
-For **Spring** integration, see the `fmz-cqrs-spring` module, which provides configuration and bean registration.
+## Bidirectional keyset pagination
 
-For **Micronaut** integration, see the `fmz-cqrs-micronaut` module, which provides analogous configuration and bean registration for Micronaut DI.
+
+```java
+CursorResult<MyEntity> first = dispatcher.perform(query, ResultStrategy.cursor(20));
+if (first.hasNext()) {
+    var second = dispatcher.perform(query, ResultStrategy.cursor(20, first.getNextCursor()));
+    if (second.hasPrevious()) {
+        var back = dispatcher.perform(query, ResultStrategy.cursor(20, second.getPreviousCursor()));
+    }
+}
+```
+
+
+
+The token carries the direction. Use the same query, filters and ordering for every call. The previous token starts **before the first visible row** and the next token starts **after the last visible row**. Both pages use the original display order. A missing neighbour has a null token. Check `hasPrevious()` and `hasNext()` before continuing. Start with `cursor(limit)`. The two-argument form rejects blank or null tokens. A different limit selects the nearest rows in that direction.
+
+`CursorResult` has immutable content, a limit and two optional directions. It has no total count or page index. Every call reads current data. Changing sort keys between calls may move a row across a boundary.
+
+Each call runs one bounded statement with up to `limit + 1` rows and no `OFFSET` or `COUNT`. For backward reads, JPA reverses comparisons, sort directions and null ordering. It removes the extra row and restores display order before assembly. ASC places nulls last and DESC first. A continuation uses an `EXISTS` subquery in the same statement to check the opposite side with current filters, even after deleting the boundary row. Keep restriction builders repeatable. Empty results have neither token. Align indexes with filters and ordering.
+
+SQL also selects missing ordering keys. Partial entities, tuples and DTOs expose only the requested fields. Use basic attributes, including each basic part of an `@IdClass`. Embedded IDs, associations and collections are unsupported. Keys include strings, numbers, booleans, enums, UUIDs and common `java.time` types. For a VO, use explicit `@Convert` on the field or getter with a stateless, public no-argument converter directly extending `ValueConverter<V, C>` with a supported scalar column type.
+
+**Tokens contain readable sort values, including hidden fields.** The format is unsigned, unpadded URL-safe Base64 up to 16,384 characters. The performer verifies entity and effective ordering. Authorization and filters must be applied on every request. Cap external limits and protect the token when confidentiality or integrity is required. [PostgreSQL regression tests](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/database/DatabaseCursorSpec.groovy)
+
 
 ## Mentorship
 
-- Paweł 'nivertius' Płazieński — [https://source.perfectable.org/](https://source.perfectable.org/)
+Paweł 'nivertius' Płazieński — [Perfectable](https://source.perfectable.org/)

@@ -71,20 +71,44 @@ final class JpaQueryExecution<E, T, R> implements ResultStrategyVisitor<T, R, R>
       var cb = entityManager.getCriteriaBuilder();
       var criteria = cb.createTupleQuery();
       var root = criteria.from(source.getEntityType());
-      var cursor = new Keyset<>(root, sorting(strategy, root));
+      var cursor = new Keyset<>(cb, root, sorting(strategy, root), strategy.getCursor());
       var projection = new CursorSelection<>(selection.apply(cb, root), resultType, cursor.paths());
-      criteria.select(cb.tuple(projection.columns()));
       criteria.orderBy(cursor.orders(cb));
       var restrictions = new ArrayList<>(List.of(source.toRestrictions(cb, root)));
-      var bindings = cursor.seek(cb, strategy.getCursor(), restrictions);
-      criteria.where(restrictions);
+      int opposite = -1;
+      if (strategy.getCursor() != null)
+      {
+         restrictions.add(cursor.seek(cb, root, false));
+
+         // The boundary row may have disappeared. Check the other side in the same statement.
+         var probe = criteria.subquery(Integer.class);
+         var other = probe.from(source.getEntityType());
+         var filters = new ArrayList<>(List.of(source.toRestrictions(cb, other)));
+         filters.add(cursor.seek(cb, other, true));
+         probe.select(cb.literal(1)).where(filters);
+         opposite = projection.addHidden(cb.exists(probe));
+      }
+      criteria.select(cb.tuple(projection.columns())).where(restrictions);
       var query = entityManager.createQuery(criteria);
-      bindings.forEach(query::setParameter);
+      cursor.bind(query);
       int limit = strategy.getLimit();
       var rows = query.setMaxResults(Math.addExact(limit, 1)).getResultList();
-      String next = rows.size() > limit ? cursor.encode(projection.keys(rows.get(limit - 1))) : null;
-      var content = rows.stream().limit(limit).map(projection::read).toList();
-      return strategy.expandCursor(content, next);
+      if (rows.isEmpty())
+      {
+         return strategy.reduceEmpty();
+      }
+      boolean more = rows.size() > limit;
+      boolean canReturn = opposite >= 0 && rows.getFirst().get(opposite, Boolean.class);
+      var window = more ? rows.subList(0, limit) : rows;
+      if (cursor.backwards())
+      {
+         window = window.reversed();
+      }
+      boolean hasPrevious = cursor.backwards() ? more : canReturn;
+      boolean hasNext = cursor.backwards() ? canReturn : more;
+      String previous = hasPrevious ? cursor.previous(projection.keys(window.getFirst())) : null;
+      String next = hasNext ? cursor.next(projection.keys(window.getLast())) : null;
+      return strategy.expandCursor(window.stream().map(projection::read).toList(), previous, next);
    }
 
    private long count()

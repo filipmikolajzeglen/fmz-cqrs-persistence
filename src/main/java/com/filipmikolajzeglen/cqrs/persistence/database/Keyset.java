@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 
 import com.filipmikolajzeglen.cqrs.core.Order.Direction;
+import jakarta.persistence.TypedQuery;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.Nulls;
@@ -23,25 +24,63 @@ final class Keyset<E>
    private final List<Key> keys = new ArrayList<>();
    private final CursorToken token;
 
-   private record Key(Path<?> path, boolean ascending, boolean nullable) {}
+   private final boolean backwards;
+   private final Map<ParameterExpression<Object>, Object> bindings = new LinkedHashMap<>();
 
-   Keyset(Root<E> root, Map<String, Direction> sorting)
+   private record Key(String name, Path<?> path, boolean ascending, boolean nullable, ParameterExpression<Object> parameter) {}
+
+   Keyset(CriteriaBuilder cb, Root<E> root, Map<String, Direction> sorting, String cursor)
    {
       List<SingularAttribute<?, ?>> attributes = new ArrayList<>();
-      sorting.forEach((name, direction) -> {
+      for (String name : sorting.keySet())
+      {
          var attribute = root.getModel().getSingularAttribute(name);
          if (attribute.getPersistentAttributeType() != Attribute.PersistentAttributeType.BASIC)
          {
             throw new IllegalArgumentException("Expected a basic cursor attribute: " + name);
          }
          attributes.add(attribute);
-         keys.add(new Key(root.get(name), direction == Direction.ASC, attribute.isOptional() && !attribute.isId()));
-      });
+      }
       if (attributes.stream().noneMatch(SingularAttribute::isId))
       {
          throw new IllegalArgumentException("Cursor pagination requires a unique identifier");
       }
       token = new CursorToken(root.getJavaType(), sorting, attributes);
+      var position = cursor == null ? null : token.decode(cursor);
+      backwards = position != null && position.backwards();
+      for (int i = 0; i < attributes.size(); i++)
+      {
+         var attribute = attributes.get(i);
+         String name = attribute.getName();
+         var path = root.get(name);
+         boolean nullable = attribute.isOptional() && !attribute.isId();
+         boolean ascending = (sorting.get(name) == Direction.ASC) != backwards;
+         ParameterExpression<Object> parameter = null;
+         if (position != null)
+         {
+            Object value = position.values().get(i);
+            if (value != null)
+            {
+               parameter = parameter(cb, path);
+               bindings.put(parameter, value);
+            }
+            else if (!nullable)
+            {
+               throw new IllegalArgumentException("Null cursor key for a required attribute");
+            }
+         }
+         keys.add(new Key(name, path, ascending, nullable, parameter));
+      }
+   }
+
+   boolean backwards()
+   {
+      return backwards;
+   }
+
+   void bind(TypedQuery<?> query)
+   {
+      bindings.forEach(query::setParameter);
    }
 
    List<Path<?>> paths()
@@ -55,52 +94,52 @@ final class Keyset<E>
             ? cb.asc(key.path(), Nulls.LAST) : cb.desc(key.path(), Nulls.FIRST)).toList();
    }
 
-   String encode(List<Object> values)
+   String previous(List<Object> values)
    {
-      return token.encode(values);
+      return token.encode(values, true);
    }
 
-   Map<ParameterExpression<Object>, Object> seek(CriteriaBuilder cb, String after, List<Predicate> restrictions)
+   String next(List<Object> values)
    {
-      if (after == null)
-      {
-         return Map.of();
-      }
-      var values = token.decode(after);
-      var bindings = new LinkedHashMap<ParameterExpression<Object>, Object>();
+      return token.encode(values, false);
+   }
+
+   /** Seek strictly in the requested direction, or check the opposite side including the boundary. */
+   Predicate seek(CriteriaBuilder cb, Root<E> root, boolean opposite)
+   {
       Predicate tail = null;
-      // Build k1 > v1 OR (k1 = v1 AND (k2 < v2 OR ...)) from the final identifier backwards.
       for (int i = keys.size() - 1; i >= 0; i--)
       {
          Key key = keys.get(i);
-         var path = key.path();
-         Object value = values.get(i);
+         var path = root.get(key.name());
+         boolean ascending = key.ascending() != opposite;
          Predicate later;
          Predicate equal;
-         if (value == null)
+         if (key.parameter() == null)
          {
-            if (!key.nullable())
-            {
-               throw new IllegalArgumentException("Null cursor key for a required attribute");
-            }
-            later = key.ascending() ? cb.disjunction() : path.isNotNull();
+            later = ascending ? cb.disjunction() : path.isNotNull();
             equal = path.isNull();
          }
          else
          {
-            var parameter = parameter(cb, path);
-            bindings.put(parameter, value);
-            equal = cb.equal(path, parameter);
-            later = compare(cb, key, parameter);
-            if (key.ascending() && key.nullable())
+            equal = cb.equal(path, key.parameter());
+            later = compare(cb, path, key.parameter(), ascending);
+            if (ascending && key.nullable())
             {
                later = cb.or(later, path.isNull());
             }
          }
-         tail = tail == null ? later : cb.or(later, cb.and(equal, tail));
+         // Build the lexicographic condition from the last identifier to the first sort key.
+         if (tail == null)
+         {
+            tail = opposite ? cb.or(later, equal) : later;
+         }
+         else
+         {
+            tail = cb.or(later, cb.and(equal, tail));
+         }
       }
-      restrictions.add(tail);
-      return bindings;
+      return tail;
    }
 
    @SuppressWarnings("unchecked")
@@ -111,10 +150,10 @@ final class Keyset<E>
 
    // A converted attribute can be sortable in SQL even if its domain type is not Comparable.
    @SuppressWarnings({"rawtypes", "unchecked"})
-   private static Predicate compare(CriteriaBuilder cb, Key key, Expression<?> value)
+   private static Predicate compare(CriteriaBuilder cb, Path<?> path, Expression<?> value, boolean ascending)
    {
-      Expression left = key.path();
+      Expression left = path;
       Expression right = value;
-      return key.ascending() ? cb.greaterThan(left, right) : cb.lessThan(left, right);
+      return ascending ? cb.greaterThan(left, right) : cb.lessThan(left, right);
    }
 }
