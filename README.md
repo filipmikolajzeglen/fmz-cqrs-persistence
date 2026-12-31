@@ -110,6 +110,51 @@ fmz.cqrs.jpa.require-transactions=true
 
 The check is off by default and requires the FMZ JPA integration. A standalone `DispatcherRegistry` does not run it. Independently of this setting, dispatching a `DatabaseCommand` or `DatabaseSuperCommand` from a query raises `CommandInQueryException`.
 
+## Transactional outbox
+
+Use the outbox when a notification must survive a restart. Install [fmz/outbox.sql](src/main/resources/fmz/outbox.sql) through your schema migration tool in the same database and schema as the business data. The worker uses resource-local JPA transactions and native SQL tested on PostgreSQL 16 and H2 2.3. It does not create tables.
+
+### Write in the business transaction
+
+```java
+import com.filipmikolajzeglen.cqrs.persistence.outbox.EnqueueMessageCommand;
+
+// Inside a command or its executor
+var saved = context.execute(DatabaseCommand.create(entity));
+var messageId = context.execute(EnqueueMessageCommand.of(
+      "example-entity.created.v1", saved.getId().toString()));
+```
+
+Spring and Micronaut register `EnqueueMessageCommandExecutor` with their FMZ JPA module. Enqueue before returning from the business command. Enqueuing in `afterCommit` would leave a gap between the two commits. An assembler failure, rollback or failed commit discards both writes. The returned UUID identifies the message, not a delivery confirmation. For a caller-assigned ID use `new EnqueueMessageCommand(new OutboxMessage(id, topic, payload))`. A duplicate primary key fails the insert.
+
+### Deliver and retry
+
+Provide one `com.filipmikolajzeglen.cqrs.persistence.outbox.OutboxSender` bean. Route by `message.topic()`, send the text payload and pass `message.id()` as the idempotency key. Return only after acknowledgement and throw on failure. Enable polling on the instances that deliver messages. Producers can leave the worker disabled.
+
+```properties
+fmz.cqrs.outbox.enabled=true
+fmz.cqrs.outbox.poll-interval-ms=1000
+fmz.cqrs.outbox.batch-size=50
+fmz.cqrs.outbox.lease-ms=60000
+fmz.cqrs.outbox.initial-retry-ms=1000
+fmz.cqrs.outbox.max-retry-ms=300000
+fmz.cqrs.outbox.max-attempts=0
+```
+
+Polling is off by default. The other values above are the defaults. Each poll attempts up to one batch, one row at a time. A short transaction claims a due row with `FOR UPDATE SKIP LOCKED`. Sending runs outside the transaction. Only the current lease owner can record success or failure. After a crash another worker can reclaim the row once `available_at` has passed. Set the sender timeout below the lease duration.
+
+Delivery is **at least once**. A crash after sending and before recording `sent_at` or a slow sender can cause duplicates. Deduplicate by message ID at the receiver. Concurrent workers and retries do not guarantee global ordering. Keep payloads small and avoid secrets.
+
+Retries double the delay up to the cap. `max-attempts=0` retries indefinitely. A positive limit includes the first attempt. On failure at the limit the row gets `failed_at` and stops retrying. Monitor pending age, `attempts`, `last_error_type` and `failed_at`. After fixing the cause, requeue a failed row using its existing ID and a bound parameter.
+
+```sql
+UPDATE fmz_outbox
+SET failed_at = NULL, last_error_type = NULL, attempts = 0, available_at = CURRENT_TIMESTAMP
+WHERE id = ? AND failed_at IS NOT NULL AND sent_at IS NULL AND lease_token IS NULL
+```
+
+Sent rows are retained. Apply a retention policy to rows with `sent_at` set. See [OutboxSpec](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/outbox/OutboxSpec.groovy) and the [application example](https://github.com/filipmikolajzeglen/fmz-cqrs-example).
+
 ## Filters and optional arguments
 
 Pass `com.filipmikolajzeglen.values.Input` through DTOs and resolve `Choice` where the default is defined. The optional step applies to the next comparison only, preserving preceding `not()` and `then(...)`. It also accepts nullable arguments and `Optional`.

@@ -109,6 +109,51 @@ fmz.cqrs.jpa.require-transactions=true
 
 Kontrola jest domyślnie wyłączona i wymaga integracji JPA w FMZ. Sam `DispatcherRegistry` jej nie uruchamia. Niezależnie od tego ustawienia próba uruchomienia `DatabaseCommand` lub `DatabaseSuperCommand` z zapytania przez dispatcher powoduje `CommandInQueryException`.
 
+## Transactional Outbox
+
+Jeżeli powiadomienie ma przetrwać restart, zapisz je w tabeli outbox. Wykonaj [fmz/outbox.sql](src/main/resources/fmz/outbox.sql) w ramach migracji w tej samej bazie i schemacie co dane biznesowe. Proces wysyłający używa lokalnych transakcji JPA (`RESOURCE_LOCAL`) i natywnego SQL sprawdzonego na PostgreSQL 16 i H2 2.3. Nie tworzy tabel.
+
+### Zapis w transakcji biznesowej
+
+```java
+import com.filipmikolajzeglen.cqrs.persistence.outbox.EnqueueMessageCommand;
+
+// Inside a command or its executor
+var saved = context.execute(DatabaseCommand.create(entity));
+var messageId = context.execute(EnqueueMessageCommand.of(
+      "example-entity.created.v1", saved.getId().toString()));
+```
+
+Spring i Micronaut rejestrują `EnqueueMessageCommandExecutor` wraz z modułem JPA w FMZ. Zleć zapis przed powrotem z komendy biznesowej. Wywołanie go w `afterCommit` zostawiłoby lukę między dwoma zatwierdzeniami. Błąd assemblera, wycofanie lub nieudane zatwierdzenie anuluje oba zapisy. Zwrócony UUID identyfikuje wiadomość. Potwierdzenie wysyłki następuje osobno. Aby nadać własny identyfikator, użyj `new EnqueueMessageCommand(new OutboxMessage(id, topic, payload))`. Powtórzenie klucza głównego powoduje błąd zapisu.
+
+### Wysyłka i ponawianie
+
+Zarejestruj jeden bean `com.filipmikolajzeglen.cqrs.persistence.outbox.OutboxSender`. Wybierz odbiorcę według `message.topic()`, wyślij tekstową treść i przekaż `message.id()` jako klucz idempotencji. Zakończ metodę dopiero po potwierdzeniu odbioru. Przy błędzie zgłoś wyjątek. Włącz odpytywanie bazy na instancjach wysyłających wiadomości. Instancje, które tylko zapisują wiadomości, mogą pozostawić wysyłkę wyłączoną.
+
+```properties
+fmz.cqrs.outbox.enabled=true
+fmz.cqrs.outbox.poll-interval-ms=1000
+fmz.cqrs.outbox.batch-size=50
+fmz.cqrs.outbox.lease-ms=60000
+fmz.cqrs.outbox.initial-retry-ms=1000
+fmz.cqrs.outbox.max-retry-ms=300000
+fmz.cqrs.outbox.max-attempts=0
+```
+
+Odpytywanie jest domyślnie wyłączone. Pozostałe wartości powyżej to ustawienia domyślne. W jednym cyklu proces obsługuje maksymalnie jedną partię, po jednej wiadomości. Krótka transakcja rezerwuje gotowy rekord przez `FOR UPDATE SKIP LOCKED`. Wysyłka odbywa się poza transakcją. Tylko właściciel bieżącej rezerwacji może zapisać sukces lub błąd. Po awarii inna instancja może przejąć rekord po upływie `available_at`. Ustaw limit czasu wysyłki krótszy niż okres rezerwacji.
+
+Model dostarczenia to **co najmniej raz**. Awaria po wysyłce przed zapisem `sent_at` lub zbyt wolna wysyłka mogą spowodować duplikat. Odbiorca powinien rozpoznawać powtórzenia po ID wiadomości. Równoległe instancje i ponowienia nie zapewniają globalnej kolejności. Zapisuj niewielkie wiadomości bez sekretów.
+
+Po błędzie odstęp między próbami podwaja się do ustawionego maksimum. `max-attempts=0` oznacza ponawianie bez limitu. Dodatni limit obejmuje pierwszą próbę. Po błędzie przy osiągniętym limicie proces ustawia `failed_at` i wstrzymuje wysyłkę tego rekordu. Monitoruj wiek oczekujących wiadomości, `attempts`, `last_error_type` i `failed_at`. Po usunięciu przyczyny można wznowić wysyłkę, przekazując dotychczasowe ID jako parametr.
+
+```sql
+UPDATE fmz_outbox
+SET failed_at = NULL, last_error_type = NULL, attempts = 0, available_at = CURRENT_TIMESTAMP
+WHERE id = ? AND failed_at IS NOT NULL AND sent_at IS NULL AND lease_token IS NULL
+```
+
+Wysłane rekordy pozostają w bazie. Ustal okres przechowywania rekordów z ustawionym `sent_at`. Zobacz [OutboxSpec](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/outbox/OutboxSpec.groovy) i [przykład aplikacji](https://github.com/filipmikolajzeglen/fmz-cqrs-example).
+
 ## Filtry i argumenty opcjonalne
 
 Przekazuj `com.filipmikolajzeglen.values.Input` przez DTO. `Choice` rozstrzygaj w miejscu, które zna regułę domyślną. Krok opcjonalny dotyczy tylko następnego porównania, z zachowaniem wcześniejszego `not()` i `then(...)`. Przyjmuje również argumenty dopuszczające `null` oraz `Optional`.
