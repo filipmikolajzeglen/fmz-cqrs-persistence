@@ -3,7 +3,6 @@ package com.filipmikolajzeglen.cqrs.persistence.database;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.TreeSet;
 import java.util.function.BiFunction;
 
 import com.filipmikolajzeglen.cqrs.core.Order.Direction;
@@ -42,28 +41,50 @@ final class JpaQueryExecution<E, T, R> implements ResultStrategyVisitor<T, R, R>
       criteriaQuery.select(selection.apply(criteriaBuilder, root)).where(source.toRestrictions(criteriaBuilder, root));
 
       List<Order> orders = new ArrayList<>();
-      var identifiers = new TreeSet<String>();
-      root.getModel().getSingularAttributes().stream()
-            .filter(SingularAttribute::isId)
-            .map(SingularAttribute::getName)
-            .forEach(identifiers::add);
-      // Client sort keys take priority. Append missing fallback keys even when the client supplied a sort.
+      sorting(resultStrategy, root).forEach((property, direction) -> {
+         var path = root.get(property);
+         orders.add(direction == Direction.ASC ? criteriaBuilder.asc(path) : criteriaBuilder.desc(path));
+      });
+      criteriaQuery.orderBy(orders);
+      return entityManager.createQuery(criteriaQuery);
+   }
+
+   private LinkedHashMap<String, Direction> sorting(ResultStrategy<T, R> strategy, Root<E> root)
+   {
       var sorting = new LinkedHashMap<String, Direction>();
-      if (resultStrategy instanceof OrderedResultStrategy<?, ?> sortable)
+      if (strategy instanceof OrderedResultStrategy<?, ?> sortable)
       {
          sortable.getOrders().forEach(order -> sorting.putIfAbsent(order.getProperty(), order.getDirection()));
       }
       source.getFallbackOrders().forEach(order -> sorting.putIfAbsent(order.getProperty(), order.getDirection()));
-      sorting.forEach((property, direction) -> {
-         var path = root.get(property);
-         orders.add(direction == Direction.ASC
-               ? criteriaBuilder.asc(path) : criteriaBuilder.desc(path));
-         identifiers.remove(property);
-      });
-      // A stable tie-breaker keeps rows from moving between pages with equal sort keys.
-      identifiers.forEach(id -> orders.add(criteriaBuilder.asc(root.get(id))));
-      criteriaQuery.orderBy(orders);
-      return entityManager.createQuery(criteriaQuery);
+      // Stable tie-breakers for both offset and keyset pagination.
+      root.getModel().getSingularAttributes().stream()
+            .filter(SingularAttribute::isId)
+            .map(SingularAttribute::getName)
+            .sorted().forEach(id -> sorting.putIfAbsent(id, Direction.ASC));
+      return sorting;
+   }
+
+   @Override
+   public R visitCursor(ResultStrategy<T, R> strategy, R ignored)
+   {
+      var cb = entityManager.getCriteriaBuilder();
+      var criteria = cb.createTupleQuery();
+      var root = criteria.from(source.getEntityType());
+      var cursor = new Keyset<>(root, sorting(strategy, root));
+      var projection = new CursorSelection<>(selection.apply(cb, root), resultType, cursor.paths());
+      criteria.select(cb.tuple(projection.columns()));
+      criteria.orderBy(cursor.orders(cb));
+      var restrictions = new ArrayList<>(List.of(source.toRestrictions(cb, root)));
+      var bindings = cursor.seek(cb, strategy.getCursor(), restrictions);
+      criteria.where(restrictions);
+      var query = entityManager.createQuery(criteria);
+      bindings.forEach(query::setParameter);
+      int limit = strategy.getLimit();
+      var rows = query.setMaxResults(Math.addExact(limit, 1)).getResultList();
+      String next = rows.size() > limit ? cursor.encode(projection.keys(rows.get(limit - 1))) : null;
+      var content = rows.stream().limit(limit).map(projection::read).toList();
+      return strategy.expandCursor(content, next);
    }
 
    private long count()

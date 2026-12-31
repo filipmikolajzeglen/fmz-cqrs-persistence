@@ -181,7 +181,7 @@ public final class ServiceQuery extends AutonomousQuery<Service> {
 List<Service> rows = dispatcher.perform(ServiceQuery.of(true), ResultStrategy.all());
 ```
 
-With `select`, the SQL result contains only `label` and `minutes`. The database can still filter on
+With `select` and `all()`, the SQL result contains only `label` and `minutes`. Cursor windows also fetch any missing ordering keys internally. The database can still filter on
 `active` and use the identifier for stable ordering. `DatabaseQueryPerformer` creates a fresh unmanaged
 `Service` for each row, even when the persistence context already contains the same ID. Other fields
 retain their constructor or Java defaults. **Use these objects only for reading.** Never persist, merge
@@ -258,6 +258,33 @@ int changed = dispatcher.execute(DatabaseSuperCommand.update(MyEntity.class)
     .set(MyEntity::setActive, true).where(scoped));
 ```
 
+## Forward keyset pagination
+
+```java
+var query = DatabaseQuery.builder(ExampleEntity.class)
+      .select(ExampleEntity::getLabel)
+      .property(ExampleEntity::getActive).equalTo(true)
+      .orderBy(ExampleEntity::getLabel, Order.Direction.ASC)
+      .build();
+
+CursorResult<ExampleEntity> page = dispatcher.perform(query, ResultStrategy.cursor(20));
+while (true) {
+    consume(page.getContent());
+    if (!page.hasNext()) break;
+    page = dispatcher.perform(query, ResultStrategy.cursor(20, page.getNextCursor()));
+}
+```
+
+Each request executes one bounded select, without `OFFSET` or `COUNT`. The performer reads up to `limit + 1` rows and derives the next cursor from the last **returned** row. If there are exactly `limit` matches, the next cursor is null. The cursor stores the key values, so deleting the boundary row does not invalidate the next read.
+
+Client order comes first, followed by missing query fallback properties and missing identifier attributes. ASC places nulls last and DESC places them first. The example seeks rows with a higher label or the same label and a higher ID. Both keys are selected internally. Only the requested label is assigned to the partial entity. The same rule applies to tuple and DTO results. Assemblers translate public order names and map only the visible page.
+
+- Use direct basic attributes, including each basic part of an `@IdClass`. Embedded IDs, associations and collection keys are unsupported. Standard keys include strings, numbers, booleans, enums, UUIDs and common `java.time` types. For a converted VO, declare `@Convert` on the persistent field or getter with a stateless, public, no-argument subclass directly extending `ValueConverter<V, C>` with a supported scalar column type.
+- Reuse the same query filters and ordering. The token checks entity type and effective order, and all restrictions are reapplied to every request. Updating sort keys between calls may move a row across the boundary. Use immutable keys for stable traversal. Match a database index to common filters and ordering.
+- Tokens are versioned, unpadded URL-safe Base64 with a maximum length of 16,384 characters. **They contain readable sort values, including hidden keys.** They are unsigned and do not bind the filters or caller. Apply authorization on every request. At an external API boundary, restrict sortable properties, cap page sizes and wrap the token when confidentiality or integrity is required.
+
+See [PostgreSQL regressions](src/test/groovy/com/filipmikolajzeglen/cqrs/persistence/database/DatabaseCursorSpec.groovy).
+
 ## Sorting Support in Result Strategies
 
 Some result strategy types support sorting of results. These implement the `OrderedResultStrategy` interface, which allows you to specify the order of returned elements by one or more properties.
@@ -274,6 +301,7 @@ Sorting is available for the following result strategy types:
 - `ResultStrategy.first()` (`FirstResultStrategy`)
 - `ResultStrategy.paged(...)` (`PagedResultStrategy`)
 - `ResultStrategy.sliced(...)` (`SliceResultStrategy`)
+- `ResultStrategy.cursor(...)` (`CursorResultStrategy`)
 
 ### Defining Sorting
 
