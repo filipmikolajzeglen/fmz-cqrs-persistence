@@ -325,6 +325,23 @@ var query = DatabaseQuery.builder(MyEntity.class)
 
 Pusty `Optional` pomija porównanie. Podana pusta kolekcja w `in` nie pasuje do żadnego wiersza, również w `inIfPresent(Optional.of(List.of()))`. Element `null` w kolekcji obejmuje SQL NULL. Dla pojedynczego pola użyj `isNull()`. Gotowe zapytanie kopiuje listę ograniczeń i kolekcje IN. Dane przechwytywane przez własne predykaty powinny być niemodyfikowalne.
 
+### Porównania zakresowe
+
+Użyj `lessThan` (`<`), `lessThanOrEqualTo` (`<=`), `greaterThan` (`>`) lub `greaterThanOrEqualTo` (`>=`). Dwie granice na tej samej właściwości tworzą przedział. W katalogu wideo poniższe zapytanie wybiera filmy dłuższe niż 5 minut i trwające najwyżej 12 minut.
+
+```java
+Input<VideoDuration> maxDuration = Input.of(new VideoDuration(12));
+var query = DatabaseQuery.builder(Video.class)
+      .property(Video::getDuration).greaterThan(new VideoDuration(5))
+      .property(Video::getDuration).optionally().lessThanOrEqualTo(maxDuration)
+      .build();
+```
+
+Podaj granicę typu właściwości implementującego `Comparable`, np. liczbę, datę lub obiekt wartości z konwerterem JPA. Porównanie wykonuje baza na podstawie wartości w kolumnie. `not()` i ścieżki z `then(...)` działają jak przy `equalTo`.
+
+- Bez `optionally()` granica jest wymagana. Dla opcjonalnego porównania `Input.omitted()`, `Optional.empty()` i zmienna o wartości `null` pomijają daną granicę.
+- Jawne `Input.of(null)` powoduje błąd przed wysłaniem SQL. Dla kolumny z `NULL` użyj `isNull()`. Porównania zakresowe, także po negacji, pomijają takie wiersze.
+
 ## Wartości domenowe i projekcje
 
 Dla jednej kolumny rozszerz `ValueConverter<ExampleMinutes, Integer>`. W publicznym konstruktorze bez argumentów wywołaj `super(ExampleMinutes::value, ExampleMinutes::new)`. Oznacz klasę przez `@Converter`, a pole przez `@Convert(converter = ExampleMinutesConverter.class)`. Filtruj po typie atrybutu z Javy. Pobrana wartość zachowuje typ VO. Jeśli JPA generuje `Long`, rozpakuj publiczny identyfikator przy tworzeniu filtra.

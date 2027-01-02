@@ -4,6 +4,7 @@ import com.filipmikolajzeglen.cqrs.core.ResultStrategy
 import com.filipmikolajzeglen.cqrs.core.ResultStrategyType
 import com.filipmikolajzeglen.cqrs.core.ResultStrategyVisitor
 import com.filipmikolajzeglen.cqrs.persistence.DBSpecification
+import com.filipmikolajzeglen.values.Input
 
 class DatabaseQuerySpec extends DBSpecification {
 
@@ -477,6 +478,79 @@ class DatabaseQuerySpec extends DBSpecification {
       slicedDesc.content*.id == [3L, 5L] // 2500, 2000
    }
 
+   def "range operator #operator applies the same boundary to getters, names and supplied values"() {
+      given:
+      def performer = new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+      def numbers = { filter ->
+         def query = filter.property('id').in([1L, 2L, 3L, 4L, 5L, 6L]).build()
+         performer.perform(query, ResultStrategy.all())*.id.sort()
+      }
+
+      expect:
+      numbers(DatabaseQuery.builder(DummyDatabaseEntity)
+            .property(DummyDatabaseEntity::getNumber)."$operator"(2000L)) == ids
+      numbers(DatabaseQuery.builder(DummyDatabaseEntity)
+            .property('number').optionally()."$operator"(Input.of(2000L))) == ids
+      numbers(DatabaseQuery.builder(DummyDatabaseEntity)
+            .property('number').optionally()."$operator"(Optional.of(2000L))) == ids
+      numbers(DatabaseQuery.builder(DummyDatabaseEntity)
+            .property('number').optionally()."$operator"(2000L)) == ids
+
+      where:
+      operator               | ids
+      'lessThan'             | [1L, 4L]
+      'lessThanOrEqualTo'    | [1L, 2L, 4L, 5L]
+      'greaterThan'          | [3L]
+      'greaterThanOrEqualTo' | [2L, 3L, 5L]
+   }
+
+   def "a missing #operator bound skips only that restriction and supplied null fails early"() {
+      given:
+      def query = DatabaseQuery.builder(DummyDatabaseEntity)
+            .property('number').not().optionally()."$operator"(Input.omitted())
+            .property('number').optionally()."$operator"(Optional.empty())
+            .property('name').equalTo('John')
+            .build()
+
+      expect:
+      query.restrictions.size() == 1
+      new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager).perform(query, ResultStrategy.count()) == 4L
+
+      when:
+      DatabaseQuery.builder(DummyDatabaseEntity).property('number').optionally()."$operator"(Input.of(null))
+
+      then:
+      thrown(NullPointerException)
+
+      when:
+      DatabaseQuery.builder(DummyDatabaseEntity).property('number')."$operator"(null)
+
+      then:
+      thrown(NullPointerException)
+
+      where:
+      operator << ['lessThan', 'lessThanOrEqualTo', 'greaterThan', 'greaterThanOrEqualTo']
+   }
+
+   def "combine the ends of a range and negate one condition"() {
+      when:
+      def query = DatabaseQuery.builder(DummyDatabaseEntity)
+            .property(DummyDatabaseEntity::getNumber).greaterThan(1000L)
+            .property(DummyDatabaseEntity::getNumber).not().optionally().greaterThan(Input.of(2000L))
+            .property('id').optionally().lessThan((Long) null)
+            .build()
+
+      then:
+      new DatabaseQueryPerformer<DummyDatabaseEntity>(entityManager)
+            .perform(query, ResultStrategy.all())*.id.sort() == [2L, 5L]
+
+      when:
+      DatabaseQuery.builder(DummyDatabaseEntity).property('name').lessThan(new Object())
+
+      then:
+      thrown(IllegalArgumentException)
+   }
+
    def "should support nested property queries with then()"() {
       given:
       def dummy1 = new DummyDatabaseEntity(name: "John", flag: true, number: 1000L)
@@ -511,6 +585,18 @@ class DatabaseQuerySpec extends DBSpecification {
       result.size() == 1
       result[0].id == nested1.id
       result[0].superEntity.dummyDatabaseEntity.id == dummy1.id
+
+      when: "A range keeps the nested path and negation"
+      def limit = DatabaseQuery.builder(NestedSuperEntity)
+            .property(NestedSuperEntity::getSuperEntity)
+            .then(SuperEntity::getDummyDatabaseEntity)
+            .then(DummyDatabaseEntity::getNumber)
+            .not().optionally().lessThan(Input.of(2000L))
+            .build()
+
+      then:
+      new DatabaseQueryPerformer<NestedSuperEntity>(entityManager)
+            .perform(limit, ResultStrategy.all())*.id == [nested2.id]
 
       when: "Query by nested property using then() and in()"
       def query2 = DatabaseQuery.builder(NestedSuperEntity)

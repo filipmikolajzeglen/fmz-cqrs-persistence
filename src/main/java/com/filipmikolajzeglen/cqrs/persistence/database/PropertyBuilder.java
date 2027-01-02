@@ -17,6 +17,9 @@ import org.perfectable.introspection.FunctionalReference;
 
 /**
  * Builder for adding property-based restrictions to a {@link DatabaseQuery}.
+ * Range operators require a non-null Comparable bound. With {@code optionally()},
+ * an omitted Input, an empty Optional or a nullable value without a bound skips the filter.
+ * A supplied Input containing null is invalid for ranges. Use {@link #isNull()} to match SQL NULL.
  *
  * @param <ENTITY>   the entity type
  * @param <PROPERTY> the property type
@@ -120,6 +123,71 @@ public class PropertyBuilder<ENTITY, PROPERTY>
          return equalToIfPresent(value);
       }
 
+      public DatabaseQuery.Builder<ENTITY> lessThan(Input<? extends PROPERTY> value)
+      {
+         return compareIfSupplied(value, Comparison.LT);
+      }
+
+      public DatabaseQuery.Builder<ENTITY> lessThan(Optional<? extends PROPERTY> value)
+      {
+         return lessThan(value.orElse(null));
+      }
+
+      public DatabaseQuery.Builder<ENTITY> lessThan(PROPERTY value)
+      {
+         return value == null ? parent : PropertyBuilder.this.lessThan(value);
+      }
+
+      public DatabaseQuery.Builder<ENTITY> lessThanOrEqualTo(Input<? extends PROPERTY> value)
+      {
+         return compareIfSupplied(value, Comparison.LE);
+      }
+
+      public DatabaseQuery.Builder<ENTITY> lessThanOrEqualTo(Optional<? extends PROPERTY> value)
+      {
+         return lessThanOrEqualTo(value.orElse(null));
+      }
+
+      public DatabaseQuery.Builder<ENTITY> lessThanOrEqualTo(PROPERTY value)
+      {
+         return value == null ? parent : PropertyBuilder.this.lessThanOrEqualTo(value);
+      }
+
+      public DatabaseQuery.Builder<ENTITY> greaterThan(Input<? extends PROPERTY> value)
+      {
+         return compareIfSupplied(value, Comparison.GT);
+      }
+
+      public DatabaseQuery.Builder<ENTITY> greaterThan(Optional<? extends PROPERTY> value)
+      {
+         return greaterThan(value.orElse(null));
+      }
+
+      public DatabaseQuery.Builder<ENTITY> greaterThan(PROPERTY value)
+      {
+         return value == null ? parent : PropertyBuilder.this.greaterThan(value);
+      }
+
+      public DatabaseQuery.Builder<ENTITY> greaterThanOrEqualTo(Input<? extends PROPERTY> value)
+      {
+         return compareIfSupplied(value, Comparison.GE);
+      }
+
+      public DatabaseQuery.Builder<ENTITY> greaterThanOrEqualTo(Optional<? extends PROPERTY> value)
+      {
+         return greaterThanOrEqualTo(value.orElse(null));
+      }
+
+      public DatabaseQuery.Builder<ENTITY> greaterThanOrEqualTo(PROPERTY value)
+      {
+         return value == null ? parent : PropertyBuilder.this.greaterThanOrEqualTo(value);
+      }
+
+      private DatabaseQuery.Builder<ENTITY> compareIfSupplied(Input<? extends PROPERTY> value, Comparison comparison)
+      {
+         return value.isSupplied() ? compare(value.getNotNull(), comparison) : parent;
+      }
+
       /** An omitted input skips the filter. A supplied empty collection matches no rows. */
       public DatabaseQuery.Builder<ENTITY> in(Input<? extends Collection<? extends PROPERTY>> values)
       {
@@ -167,6 +235,54 @@ public class PropertyBuilder<ENTITY, PROPERTY>
    public DatabaseQuery.Builder<ENTITY> equalToIfPresent(Optional<? extends PROPERTY> value)
    {
       return value.isEmpty() ? parent : equalTo(value.get());
+   }
+
+   public DatabaseQuery.Builder<ENTITY> lessThan(PROPERTY value)
+   {
+      return compare(value, Comparison.LT);
+   }
+
+   public DatabaseQuery.Builder<ENTITY> lessThanOrEqualTo(PROPERTY value)
+   {
+      return compare(value, Comparison.LE);
+   }
+
+   public DatabaseQuery.Builder<ENTITY> greaterThan(PROPERTY value)
+   {
+      return compare(value, Comparison.GT);
+   }
+
+   public DatabaseQuery.Builder<ENTITY> greaterThanOrEqualTo(PROPERTY value)
+   {
+      return compare(value, Comparison.GE);
+   }
+
+   private DatabaseQuery.Builder<ENTITY> compare(PROPERTY value, Comparison comparison)
+   {
+      if (!(Objects.requireNonNull(value, "Expected a comparison bound") instanceof Comparable<?> bound))
+      {
+         throw new IllegalArgumentException("Expected a Comparable bound for " + comparison);
+      }
+      return addRestriction((cb, root) -> comparison.test(cb, resolvePath(root), bound));
+   }
+
+   private enum Comparison
+   {
+      LT, LE, GT, GE;
+
+      // Path resolution also supports untyped names. Keep the unchecked JPA bridge local
+      // and use the domain value directly so the mapped attribute converter still applies.
+      @SuppressWarnings({"rawtypes", "unchecked"})
+      Predicate test(CriteriaBuilder cb, Path path, Comparable bound)
+      {
+         return switch (this)
+         {
+            case LT -> cb.lessThan(path, bound);
+            case LE -> cb.lessThanOrEqualTo(path, bound);
+            case GT -> cb.greaterThan(path, bound);
+            case GE -> cb.greaterThanOrEqualTo(path, bound);
+         };
+      }
    }
 
    /**

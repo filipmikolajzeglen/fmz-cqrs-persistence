@@ -326,6 +326,23 @@ var query = DatabaseQuery.builder(MyEntity.class)
 
 An empty `Optional` skips the comparison. A supplied empty collection in `in` matches nothing, including `inIfPresent(Optional.of(List.of()))`. A null element in a collection includes SQL NULL. Use `isNull()` for a scalar. Built queries copy restrictions and IN collections. Keep data captured by custom predicates immutable.
 
+### Range comparisons
+
+Use `lessThan` (`<`), `lessThanOrEqualTo` (`<=`), `greaterThan` (`>`) or `greaterThanOrEqualTo` (`>=`). Combine two bounds on one property for a range. This video catalog query selects videos longer than 5 minutes and at most 12 minutes long.
+
+```java
+Input<VideoDuration> maxDuration = Input.of(new VideoDuration(12));
+var query = DatabaseQuery.builder(Video.class)
+      .property(Video::getDuration).greaterThan(new VideoDuration(5))
+      .property(Video::getDuration).optionally().lessThanOrEqualTo(maxDuration)
+      .build();
+```
+
+Use a bound of the property's type that implements `Comparable`, such as a number, a date or a value object mapped with a JPA converter. The database compares the stored column values. The same `not()` and `then(...)` paths work as for `equalTo`.
+
+- A plain comparison requires a bound. With `optionally()`, `Input.omitted()`, `Optional.empty()` and a nullable variable holding `null` skip just that bound.
+- An explicit `Input.of(null)` fails before SQL execution. Use `isNull()` for a column containing `NULL`. Range predicates, including negated ones, exclude such rows.
+
 ## Domain values and projections
 
 For one column extend `ValueConverter<ExampleMinutes, Integer>` with a public no-arg constructor calling `super(ExampleMinutes::value, ExampleMinutes::new)`. Add `@Converter` to that class and `@Convert(converter = ExampleMinutesConverter.class)` to the field. Filter on the Java attribute type. A selected attribute remains a VO. Unwrap public ID wrappers if JPA generates a `Long`.
